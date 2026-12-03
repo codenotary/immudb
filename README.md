@@ -8,6 +8,8 @@ custom_edit_url: https://github.com/codenotary/immudb/edit/master/README.md
 
 -->
 
+> **immudb is moving to post-quantum security in the upcoming release**
+
 # immudb <img align="right" src="img/Black%20logo%20-%20no%20background.png" height="47px" />
 
 
