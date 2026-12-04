@@ -512,6 +512,10 @@ func (m *DBManager) CloseAll(ctx context.Context) error {
 }
 
 func (m *DBManager) IsActive(idx int) bool {
-	_, err := m.dbCache.Get(idx)
-	return err == nil
+	v, err := m.dbCache.Get(idx)
+	if err != nil {
+		return false
+	}
+	ref, ok := v.(*dbRef)
+	return ok && ref != nil && ref.db != nil
 }
