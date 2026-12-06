@@ -1582,6 +1582,21 @@ func (c *immuClient) VerifiedTxByID(ctx context.Context, tx uint64) (*schema.Tx,
 		}
 	}
 
+	if vTx.Tx == nil || vTx.Tx.Header == nil || int(vTx.Tx.Header.Nentries) != len(vTx.Tx.Entries) {
+		return nil, store.ErrCorruptedData
+	}
+
+	provenHdr := dualProof.TargetTxHeader
+	if state.TxId > tx {
+		provenHdr = dualProof.SourceTxHeader
+	}
+
+	stx := schema.TxFromProto(vTx.Tx)
+	// TxFromProto drops the BuildHashTree error, which would leave the server-sent Eh in place.
+	if stx.BuildHashTree() != nil || stx.Header().ID != tx || stx.Header().Alh() != provenHdr.Alh() {
+		return nil, store.ErrCorruptedData
+	}
+
 	newState := &schema.ImmutableState{
 		Db:        c.currentDatabase(),
 		TxId:      targetID,
