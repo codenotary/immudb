@@ -18,7 +18,7 @@ package verification
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"fmt"
 
@@ -40,7 +40,7 @@ func VerifyDocument(ctx context.Context,
 	proof *protomodel.ProofDocumentResponse,
 	doc *structpb.Struct,
 	knownState *schema.ImmutableState,
-	serverSigningPubKey *ecdsa.PublicKey,
+	serverSigningPubKey crypto.PublicKey,
 ) (*schema.ImmutableState, error) {
 
 	if proof == nil || doc == nil {

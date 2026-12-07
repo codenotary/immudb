@@ -1,6 +1,6 @@
 module github.com/codenotary/immudb/test/columns
 
-go 1.25.0
+go 1.27
 
 require github.com/codenotary/immudb v1.5.0
 

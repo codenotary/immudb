@@ -21,7 +21,7 @@ package client
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -178,7 +178,7 @@ type ImmuClient interface {
 	WithTokenService(tokenService tokenservice.TokenService) *immuClient
 
 	// WithServerSigningPubKey sets up public key for server's state validation.
-	WithServerSigningPubKey(serverSigningPubKey *ecdsa.PublicKey) *immuClient
+	WithServerSigningPubKey(serverSigningPubKey crypto.PublicKey) *immuClient
 
 	// WithStreamServiceFactory sets up stream factory for the client.
 	WithStreamServiceFactory(ssf stream.ServiceFactory) *immuClient
@@ -539,7 +539,7 @@ type immuClient struct {
 	ServiceClient        schema.ImmuServiceClient
 	StateService         state.StateService
 	Tkns                 tokenservice.TokenService
-	serverSigningPubKey  *ecdsa.PublicKey
+	serverSigningPubKey  crypto.PublicKey
 	StreamServiceFactory stream.ServiceFactory
 	SessionID            string
 	HeartBeater          HeartBeater
