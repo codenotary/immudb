@@ -585,6 +585,10 @@ func NewImmuClient(options *Options) (*immuClient, error) {
 		c.WithServerSigningPubKey(pk)
 	}
 
+	if _, err := TLSCurvePreferences(options.TLSKeyExchange); err != nil {
+		return nil, err
+	}
+
 	options.DialOptions = c.SetupDialOptions(options)
 
 	if db, err := c.Tkns.GetDatabase(); err == nil && len(db) > 0 {
@@ -682,6 +686,11 @@ func (c *immuClient) SetupDialOptions(options *Options) []grpc.DialOption {
 			grpclog.Errorf("failed to append certs")
 		}
 
+		curves, err := TLSCurvePreferences(options.TLSKeyExchange)
+		if err != nil {
+			grpclog.Errorf("%s", err)
+		}
+
 		transportCreds := credentials.NewTLS(&tls.Config{
 			// ServerName is used to verify the hostname on the returned
 			// certificates unless InsecureSkipVerify is given. It is also included
@@ -700,7 +709,8 @@ func (c *immuClient) SetupDialOptions(options *Options) []grpc.DialOption {
 			// RootCAs defines the set of root certificate authorities
 			// that clients use when verifying server certificates.
 			// If RootCAs is nil, TLS uses the host's root CA set.
-			RootCAs: certPool,
+			RootCAs:          certPool,
+			CurvePreferences: curves,
 		})
 
 		opts = []grpc.DialOption{grpc.WithTransportCredentials(transportCreds)}

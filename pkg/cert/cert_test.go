@@ -17,6 +17,7 @@ limitations under the License.
 package cert
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"net"
@@ -33,7 +34,7 @@ func TestGenerateSelfSignedCert(t *testing.T) {
 	certPath := filepath.Join(dir, "cert.pem")
 	keyPath := filepath.Join(dir, "key.pem")
 
-	err := GenerateSelfSignedCert(certPath, keyPath, "TestOrg", 24*time.Hour)
+	err := GenerateSelfSignedCert(certPath, keyPath, "TestOrg", 24*time.Hour, "rsa")
 	require.NoError(t, err)
 
 	// Verify cert file
@@ -75,12 +76,48 @@ func TestGenerateSelfSignedCert(t *testing.T) {
 	require.Equal(t, 2048, key.N.BitLen())
 }
 
+func TestGenerateSelfSignedCertKeyTypes(t *testing.T) {
+	testCases := []struct {
+		keyType          string
+		expectedSigAlg   x509.SignatureAlgorithm
+		expectedKeyUsage x509.KeyUsage
+	}{
+		{keyType: "rsa", expectedSigAlg: x509.SHA256WithRSA, expectedKeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature},
+		{keyType: "mldsa87", expectedSigAlg: x509.MLDSA87, expectedKeyUsage: x509.KeyUsageDigitalSignature},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.keyType, func(t *testing.T) {
+			dir := t.TempDir()
+			certPath := filepath.Join(dir, "cert.pem")
+			keyPath := filepath.Join(dir, "key.pem")
+
+			err := GenerateSelfSignedCert(certPath, keyPath, "TestOrg", time.Hour, tc.keyType)
+			require.NoError(t, err)
+
+			pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+			require.NoError(t, err)
+
+			cert, err := x509.ParseCertificate(pair.Certificate[0])
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedSigAlg, cert.SignatureAlgorithm)
+			require.Equal(t, tc.expectedKeyUsage, cert.KeyUsage)
+			require.NoError(t, cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature))
+		})
+	}
+}
+
+func TestGenerateSelfSignedCertUnknownKeyType(t *testing.T) {
+	err := GenerateSelfSignedCert(filepath.Join(t.TempDir(), "cert.pem"), filepath.Join(t.TempDir(), "key.pem"), "TestOrg", time.Hour, "ecdsa")
+	require.ErrorContains(t, err, "unsupported certificate key type")
+}
+
 func TestGenerateSelfSignedCertCreatesDir(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "sub", "dir", "cert.pem")
 	keyPath := filepath.Join(dir, "sub", "dir", "key.pem")
 
-	err := GenerateSelfSignedCert(certPath, keyPath, "TestOrg", time.Hour)
+	err := GenerateSelfSignedCert(certPath, keyPath, "TestOrg", time.Hour, "rsa")
 	require.NoError(t, err)
 
 	_, err = os.Stat(certPath)
@@ -90,7 +127,7 @@ func TestGenerateSelfSignedCertCreatesDir(t *testing.T) {
 }
 
 func TestGenerateSelfSignedCertInvalidPath(t *testing.T) {
-	err := GenerateSelfSignedCert("/dev/null/impossible/cert.pem", "/dev/null/impossible/key.pem", "TestOrg", time.Hour)
+	err := GenerateSelfSignedCert("/dev/null/impossible/cert.pem", "/dev/null/impossible/key.pem", "TestOrg", time.Hour, "rsa")
 	require.Error(t, err)
 }
 

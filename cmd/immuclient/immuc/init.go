@@ -162,6 +162,7 @@ func OptionsFromEnv() *Options {
 		WithDatabase(viper.GetString("database")).
 		WithTokenFileName(viper.GetString("tokenfile")).
 		WithMTLs(viper.GetBool("mtls")).
+		WithTLSKeyExchange(viper.GetString("tls-key-exchange")).
 		WithServerSigningPubKey(viper.GetString("server-signing-pub-key"))
 
 	if viper.GetBool("mtls") {

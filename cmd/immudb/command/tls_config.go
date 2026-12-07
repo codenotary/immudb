@@ -26,6 +26,7 @@ import (
 	"time"
 
 	tlscert "github.com/codenotary/immudb/pkg/cert"
+	"github.com/codenotary/immudb/pkg/client"
 )
 
 const (
@@ -36,27 +37,49 @@ const (
 	certExpirationDefault   = 365 * 24 * time.Hour
 )
 
-func setUpTLS(pkeyPath, certPath, ca string, mtls bool, autoCert bool) (*tls.Config, error) {
+var tlsMinVersions = map[string]uint16{"1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13}
+
+func setUpTLS(pkeyPath, certPath, ca string, mtls bool, autoCert bool, minVersion, keyExchange, autoCertKey string) (*tls.Config, error) {
+	tlsMinVersion, ok := tlsMinVersions[minVersion]
+	if !ok {
+		return nil, fmt.Errorf("invalid tls-min-version %q: must be 1.3 or 1.2", minVersion)
+	}
+
+	curves, err := client.TLSCurvePreferences(keyExchange)
+	if err != nil {
+		return nil, err
+	}
+
+	if autoCertKey != "rsa" && autoCertKey != "mldsa87" {
+		return nil, fmt.Errorf("invalid auto-cert-key %q: must be rsa or mldsa87", autoCertKey)
+	}
+
+	if tlsMinVersion < tls.VersionTLS13 && (keyExchange == "mlkem1024" || autoCertKey == "mldsa87") {
+		return nil, errors.New("tls-key-exchange mlkem1024 and auto-cert-key mldsa87 require tls-min-version 1.3")
+	}
+
 	if (pkeyPath == "" && certPath != "") || (pkeyPath != "" && certPath == "") {
 		return nil, fmt.Errorf("both certificate and private key paths must be specified or neither")
 	}
 
 	var c *tls.Config
 
-	certPath, pkeyPath, err := getCertAndKeyPath(certPath, pkeyPath, autoCert)
+	certPath, pkeyPath, err = getCertAndKeyPath(certPath, pkeyPath, autoCert)
 	if err != nil {
 		return nil, err
 	}
 
 	if certPath != "" && pkeyPath != "" {
-		cert, err := ensureCert(certPath, pkeyPath, autoCert)
+		cert, err := ensureCert(certPath, pkeyPath, autoCert, autoCertKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read client certificate or private key: %v", err)
 		}
 
 		c = &tls.Config{
-			Certificates: []tls.Certificate{*cert},
-			ClientAuth:   tls.VerifyClientCertIfGiven,
+			Certificates:     []tls.Certificate{*cert},
+			ClientAuth:       tls.VerifyClientCertIfGiven,
+			MinVersion:       tlsMinVersion,
+			CurvePreferences: curves,
 		}
 
 		if autoCert {
@@ -103,12 +126,12 @@ func loadCert(certPath, keyPath string) (*tls.Certificate, error) {
 	return &cert, nil
 }
 
-func ensureCert(certPath, keyPath string, genCert bool) (*tls.Certificate, error) {
+func ensureCert(certPath, keyPath string, genCert bool, keyType string) (*tls.Certificate, error) {
 	_, err1 := os.Stat(certPath)
 	_, err2 := os.Stat(keyPath)
 
 	if (os.IsNotExist(err1) || os.IsNotExist(err2)) && genCert {
-		if err := tlscert.GenerateSelfSignedCert(certPath, keyPath, certOrganizationDefault, certExpirationDefault); err != nil {
+		if err := tlscert.GenerateSelfSignedCert(certPath, keyPath, certOrganizationDefault, certExpirationDefault, keyType); err != nil {
 			return nil, err
 		}
 	}

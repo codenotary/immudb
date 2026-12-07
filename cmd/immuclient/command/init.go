@@ -39,6 +39,7 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 			"authentication token file (default path is $HOME or binary location; default filename is %s)",
 			client.DefaultOptions().TokenFileName))
 	cmd.PersistentFlags().BoolP("mtls", "m", client.DefaultOptions().MTLs, "enable mutual tls")
+	cmd.PersistentFlags().String("tls-key-exchange", "default", "TLS key exchange used with mtls: default or mlkem1024")
 	cmd.PersistentFlags().Int("max-recv-msg-size", client.DefaultOptions().MaxRecvMsgSize, "max message size in bytes the client can receive")
 	cmd.PersistentFlags().String("servername", client.DefaultMTLsOptions().Servername, "used to verify the hostname on the returned certificates")
 	cmd.PersistentFlags().String("certificate", client.DefaultMTLsOptions().Certificate, "server certificate file path")
@@ -66,6 +67,7 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 	viper.BindPFlag("database", cmd.PersistentFlags().Lookup("database"))
 	viper.BindPFlag("tokenfile", cmd.PersistentFlags().Lookup("tokenfile"))
 	viper.BindPFlag("mtls", cmd.PersistentFlags().Lookup("mtls"))
+	viper.BindPFlag("tls-key-exchange", cmd.PersistentFlags().Lookup("tls-key-exchange"))
 	viper.BindPFlag("max-recv-msg-size", cmd.PersistentFlags().Lookup("max-recv-msg-size"))
 	viper.BindPFlag("servername", cmd.PersistentFlags().Lookup("servername"))
 	viper.BindPFlag("certificate", cmd.PersistentFlags().Lookup("certificate"))
@@ -93,6 +95,7 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 	viper.SetDefault("database", "")
 	viper.SetDefault("tokenfile", client.DefaultOptions().TokenFileName)
 	viper.SetDefault("mtls", client.DefaultOptions().MTLs)
+	viper.SetDefault("tls-key-exchange", "default")
 	viper.SetDefault("max-recv-msg-size", client.DefaultOptions().MaxRecvMsgSize)
 	viper.SetDefault("servername", client.DefaultMTLsOptions().Servername)
 	viper.SetDefault("certificate", client.DefaultMTLsOptions().Certificate)
