@@ -5,7 +5,7 @@ SPDX-License-Identifier: BUSL-1.1
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://mariadb.com/bsl11/
+	https://mariadb.com/bsl11/
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -16,10 +16,11 @@ limitations under the License.
 package store
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/codenotary/immudb/embedded/digest"
 )
 
 var ErrBufferIsFull = errors.New("buffer is full")
@@ -28,7 +29,7 @@ var ErrNotEnoughData = fmt.Errorf("%w: not enough data", ErrBufferFullyConsumed)
 
 type precommittedEntry struct {
 	txID   uint64
-	alh    [sha256.Size]byte
+	alh    digest.Digest
 	txOff  int64
 	txSize int
 }
@@ -72,7 +73,7 @@ func (b *precommitBuffer) freeSlots() int {
 	return b.rpos - b.wpos
 }
 
-func (b *precommitBuffer) put(txID uint64, alh [sha256.Size]byte, txOff int64, txSize int) error {
+func (b *precommitBuffer) put(txID uint64, alh digest.Digest, txOff int64, txSize int) error {
 	b.mux.Lock()
 	defer b.mux.Unlock()
 
@@ -110,7 +111,7 @@ func (b *precommitBuffer) recedeWriter(n int) error {
 	return nil
 }
 
-func (b *precommitBuffer) readAhead(n int) (txID uint64, alh [sha256.Size]byte, txOff int64, txSize int, err error) {
+func (b *precommitBuffer) readAhead(n int) (txID uint64, alh digest.Digest, txOff int64, txSize int, err error) {
 	b.mux.Lock()
 	defer b.mux.Unlock()
 

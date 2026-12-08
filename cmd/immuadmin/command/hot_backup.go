@@ -176,8 +176,12 @@ func (cl *commandlineHotBck) verifyOrCreateBackupFile(params *backupParams) (*os
 		if err != nil {
 			return nil, fmt.Errorf("cannot find file's last transaction %d in database: %v", last, err)
 		}
-		alh := schema.TxHeaderFromProto(txn.Header).Alh()
-		if !bytes.Equal(fileChecksum, alh[:]) {
+		hdr, err := schema.TxHeaderFromProto(txn.Header)
+		if err != nil {
+			return nil, err
+		}
+		alh := hdr.Alh()
+		if !bytes.Equal(fileChecksum, alh.Bytes()) {
 			return nil, fmt.Errorf("checksums for transaction %d in backup file and database differ - probably file was created from different database", last)
 		}
 		params.startTx = last + 1
@@ -284,9 +288,13 @@ func (cl *commandlineHotBck) backupTx(tx uint64, output io.Writer) error {
 		return err
 	}
 
-	alh := schema.TxHeaderFromProto(txn.Header).Alh()
+	hdr, err := schema.TxHeaderFromProto(txn.Header)
+	if err != nil {
+		return err
+	}
+	alh := hdr.Alh()
 
-	err = outputTx(tx, output, alh[:], content)
+	err = outputTx(tx, output, alh.Bytes(), content)
 	if err != nil {
 		return err
 	}
@@ -536,8 +544,12 @@ func (cl *commandlineHotBck) useDb(name string, replica bool) (uint64, []byte, e
 		return 0, nil, err
 	}
 
-	alh := schema.TxHeaderFromProto(txn.Header).Alh()
-	return state.TxId, alh[:], nil
+	hdr, err := schema.TxHeaderFromProto(txn.Header)
+	if err != nil {
+		return 0, nil, err
+	}
+	alh := hdr.Alh()
+	return state.TxId, alh.Bytes(), nil
 }
 
 func (cl *commandlineHotBck) createDb(name string) error {
@@ -643,9 +655,13 @@ func (cl *commandlineHotBck) restoreTx(checksum, payload []byte) error {
 		return err
 	}
 
-	alh := schema.TxHeaderFromProto(hdr).Alh()
+	txHdr, err := schema.TxHeaderFromProto(hdr)
+	if err != nil {
+		return err
+	}
+	alh := txHdr.Alh()
 
-	if !bytes.Equal(checksum, alh[:]) {
+	if !bytes.Equal(checksum, alh.Bytes()) {
 		return fmt.Errorf("transaction checksums don't match")
 	}
 
