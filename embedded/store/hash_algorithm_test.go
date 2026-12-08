@@ -124,7 +124,7 @@ func TestHashAlgorithmStoredValueWins(t *testing.T) {
 	commitN(t, st, 2)
 	require.NoError(t, st.Close())
 
-	log := logger.NewMemoryLogger()
+	log := logger.NewMemoryLoggerWithLevel(logger.LogWarn)
 	st, err = Open(dir, DefaultOptions().WithLogger(log))
 	require.NoError(t, err)
 	defer immustoreClose(t, st)
