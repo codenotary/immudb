@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.25 AS build-fips
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build-fips
 ENV GOFIPS140=latest
 ARG TARGETARCH
 ARG BUILD_ARCH=${TARGETARCH:-amd64}

@@ -2174,7 +2174,7 @@ func makeCert(t *testing.T, dir, suffix string, expiration time.Duration) tls.Ce
 	certFile := filepath.Join(dir, fmt.Sprintf("immudb-%s.cert", suffix))
 	keyFile := filepath.Join(dir, fmt.Sprintf("immudb-%s.key", suffix))
 
-	err := cert.GenerateSelfSignedCert(certFile, keyFile, "immudb", expiration)
+	err := cert.GenerateSelfSignedCert(certFile, keyFile, "immudb", expiration, "rsa")
 	require.NoError(t, err)
 
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)

@@ -21,7 +21,7 @@ package client
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -178,7 +178,7 @@ type ImmuClient interface {
 	WithTokenService(tokenService tokenservice.TokenService) *immuClient
 
 	// WithServerSigningPubKey sets up public key for server's state validation.
-	WithServerSigningPubKey(serverSigningPubKey *ecdsa.PublicKey) *immuClient
+	WithServerSigningPubKey(serverSigningPubKey crypto.PublicKey) *immuClient
 
 	// WithStreamServiceFactory sets up stream factory for the client.
 	WithStreamServiceFactory(ssf stream.ServiceFactory) *immuClient
@@ -539,7 +539,7 @@ type immuClient struct {
 	ServiceClient        schema.ImmuServiceClient
 	StateService         state.StateService
 	Tkns                 tokenservice.TokenService
-	serverSigningPubKey  *ecdsa.PublicKey
+	serverSigningPubKey  crypto.PublicKey
 	StreamServiceFactory stream.ServiceFactory
 	SessionID            string
 	HeartBeater          HeartBeater
@@ -583,6 +583,10 @@ func NewImmuClient(options *Options) (*immuClient, error) {
 			return nil, err
 		}
 		c.WithServerSigningPubKey(pk)
+	}
+
+	if _, err := TLSCurvePreferences(options.TLSKeyExchange); err != nil {
+		return nil, err
 	}
 
 	options.DialOptions = c.SetupDialOptions(options)
@@ -682,6 +686,11 @@ func (c *immuClient) SetupDialOptions(options *Options) []grpc.DialOption {
 			grpclog.Errorf("failed to append certs")
 		}
 
+		curves, err := TLSCurvePreferences(options.TLSKeyExchange)
+		if err != nil {
+			grpclog.Errorf("%s", err)
+		}
+
 		transportCreds := credentials.NewTLS(&tls.Config{
 			// ServerName is used to verify the hostname on the returned
 			// certificates unless InsecureSkipVerify is given. It is also included
@@ -700,7 +709,8 @@ func (c *immuClient) SetupDialOptions(options *Options) []grpc.DialOption {
 			// RootCAs defines the set of root certificate authorities
 			// that clients use when verifying server certificates.
 			// If RootCAs is nil, TLS uses the host's root CA set.
-			RootCAs: certPool,
+			RootCAs:          certPool,
+			CurvePreferences: curves,
 		})
 
 		opts = []grpc.DialOption{grpc.WithTransportCredentials(transportCreds)}
