@@ -18,10 +18,10 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"path/filepath"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/document"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/embedded/store"
@@ -76,6 +76,10 @@ func (db *closedDB) Health() (waitingCount int, lastReleaseAt time.Time) {
 
 func (db *closedDB) CurrentState() (*schema.ImmutableState, error) {
 	return nil, store.ErrAlreadyClosed
+}
+
+func (db *closedDB) HashAlgorithm() (digest.Algorithm, error) {
+	return 0, store.ErrAlreadyClosed
 }
 
 func (db *closedDB) Size() (uint64, error) {
@@ -206,7 +210,7 @@ func (db *closedDB) TxByID(ctx context.Context, req *schema.TxRequest) (*schema.
 	return nil, store.ErrAlreadyClosed
 }
 
-func (db *closedDB) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh [sha256.Size]byte, err error) {
+func (db *closedDB) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh digest.Digest, err error) {
 	return nil, 0, mayCommitUpToAlh, store.ErrAlreadyClosed
 }
 
@@ -214,7 +218,7 @@ func (db *closedDB) ReplicateTx(ctx context.Context, exportedTx []byte, skipInte
 	return nil, store.ErrAlreadyClosed
 }
 
-func (db *closedDB) AllowCommitUpto(txID uint64, alh [sha256.Size]byte) error {
+func (db *closedDB) AllowCommitUpto(txID uint64, alh digest.Digest) error {
 	return store.ErrAlreadyClosed
 }
 

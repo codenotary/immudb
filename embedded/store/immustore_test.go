@@ -19,7 +19,6 @@ package store
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,6 +36,7 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/mocked"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/htree"
 	"github.com/codenotary/immudb/embedded/tbtree"
 
@@ -56,11 +56,15 @@ func immustoreClose(t *testing.T, immuStore *ImmuStore) {
 }
 
 func tempTxHolder(t *testing.T, immuStore *ImmuStore) *Tx {
-	return NewTx(immuStore.maxTxEntries, immuStore.maxKeyLen)
+	return NewTx(immuStore.maxTxEntries, immuStore.maxKeyLen, immuStore.alg)
 }
 
 func TestImmudbStoreConcurrency(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(4)
+	forEachAlgorithm(t, testImmudbStoreConcurrency)
+}
+
+func testImmudbStoreConcurrency(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(4)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 	require.NotNil(t, immuStore)
@@ -191,7 +195,11 @@ func TestImmudbStoreConcurrentCommits(t *testing.T) {
 }
 
 func TestImmudbStoreConcurrentCommitsWithEmbeddedValues(t *testing.T) {
-	opts := DefaultOptions().
+	forEachAlgorithm(t, testImmudbStoreConcurrentCommitsWithEmbeddedValues)
+}
+
+func testImmudbStoreConcurrentCommitsWithEmbeddedValues(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithSynced(false).
 		WithMaxConcurrency(5).
 		WithEmbeddedValues(true).
@@ -848,9 +856,9 @@ func TestImmudbStoreEdgeCases(t *testing.T) {
 	_, err = immuStore.DualProofV2(nil, nil)
 	require.ErrorIs(t, err, ErrIllegalArguments)
 
-	sourceTx := NewTx(1, 1)
+	sourceTx := NewTx(1, 1, digest.SHA256)
 	sourceTx.header.ID = 2
-	targetTx := NewTx(1, 1)
+	targetTx := NewTx(1, 1, digest.SHA256)
 	targetTx.header.ID = 1
 
 	_, err = immuStore.DualProof(sourceTx.Header(), targetTx.Header())
@@ -963,7 +971,11 @@ func TestImmudbTxOffsetAndSize(t *testing.T) {
 }
 
 func TestImmudbStoreIndexing(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreIndexing)
+}
+
+func testImmudbStoreIndexing(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 	require.NotNil(t, immuStore)
@@ -1100,9 +1112,13 @@ func TestImmudbStoreIndexing(t *testing.T) {
 }
 
 func TestImmudbStoreRWTransactions(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreRWTransactions)
+}
+
+func testImmudbStoreRWTransactions(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(dir, opts)
 	require.NoError(t, err)
 
@@ -1180,7 +1196,7 @@ func TestImmudbStoreRWTransactions(t *testing.T) {
 		require.Equal(t, uint32(4), valRef.Len())
 		require.Nil(t, valRef.KVMetadata())
 		require.Nil(t, valRef.TxMetadata())
-		require.Equal(t, sha256.Sum256([]byte{3, 2, 1, 0}), valRef.HVal())
+		require.Equal(t, alg.Sum([]byte{3, 2, 1, 0}), valRef.HVal())
 
 		v, err := valRef.Resolve()
 		require.NoError(t, err)
@@ -1235,7 +1251,7 @@ func TestImmudbStoreRWTransactions(t *testing.T) {
 		require.Equal(t, uint32(6), valRef.Len())
 		require.Nil(t, valRef.KVMetadata())
 		require.Nil(t, valRef.TxMetadata())
-		require.Equal(t, sha256.Sum256([]byte("value1")), valRef.HVal())
+		require.Equal(t, alg.Sum([]byte("value1")), valRef.HVal())
 
 		v, err := valRef.Resolve()
 		require.NoError(t, err)
@@ -1542,7 +1558,11 @@ func TestImmudbStoreRWTransactions(t *testing.T) {
 }
 
 func TestImmudbStoreKVMetadata(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreKVMetadata)
+}
+
+func testImmudbStoreKVMetadata(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 
@@ -1576,7 +1596,7 @@ func TestImmudbStoreKVMetadata(t *testing.T) {
 	require.True(t, valRef.KVMetadata().Deleted())
 	require.Equal(t, uint64(1), valRef.HC())
 	require.Equal(t, uint32(3), valRef.Len())
-	require.Equal(t, sha256.Sum256([]byte{3, 2, 1}), valRef.HVal())
+	require.Equal(t, alg.Sum([]byte{3, 2, 1}), valRef.HVal())
 	require.Nil(t, valRef.TxMetadata())
 
 	v, err := valRef.Resolve()
@@ -1732,7 +1752,11 @@ func TestImmudbStoreCommitWith(t *testing.T) {
 }
 
 func TestImmudbStoreHistoricalValues(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreHistoricalValues)
+}
+
+func testImmudbStoreHistoricalValues(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	opts.WithIndexOptions(opts.IndexOpts.WithFlushThld(10))
 
 	immuStore, err := Open(t.TempDir(), opts)
@@ -1824,9 +1848,13 @@ func TestImmudbStoreCompapactionDisabled(t *testing.T) {
 }
 
 func TestImmudbStoreInclusionProof(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreInclusionProof)
+}
+
+func testImmudbStoreInclusionProof(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(dir, opts)
 	require.NoError(t, err)
 	require.NotNil(t, immuStore)
@@ -1884,7 +1912,7 @@ func TestImmudbStoreInclusionProof(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, tx)
 
-		entrySpecDigest, err := EntrySpecDigestFor(tx.header.Version)
+		entrySpecDigest, err := EntrySpecDigestFor(tx.header.Version, tx.alg)
 		require.NoError(t, err)
 		require.NotNil(t, entrySpecDigest)
 
@@ -1928,13 +1956,17 @@ func TestImmudbStoreInclusionProof(t *testing.T) {
 	}
 
 	t.Run("reading value from non-readonly entry should fail", func(t *testing.T) {
-		_, err = immuStore.ReadValue(NewTxEntry([]byte("key"), NewKVMetadata(), 0, sha256.Sum256(nil), 0))
+		_, err = immuStore.ReadValue(NewTxEntry([]byte("key"), NewKVMetadata(), 0, alg.Sum(nil), 0))
 		require.ErrorIs(t, err, ErrIllegalArguments)
 	})
 }
 
 func TestLeavesMatchesAHTSync(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testLeavesMatchesAHTSync)
+}
+
+func testLeavesMatchesAHTSync(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 
@@ -1986,7 +2018,7 @@ func TestLeavesMatchesAHTSync(t *testing.T) {
 		require.NoError(t, err)
 
 		alh := tx.header.Alh()
-		require.Equal(t, alh[:], p)
+		require.Equal(t, alh.Bytes(), p)
 	}
 }
 
@@ -2033,12 +2065,16 @@ func TestLeavesMatchesAHTASync(t *testing.T) {
 		require.NoError(t, err)
 
 		alh := tx.header.Alh()
-		require.Equal(t, alh[:], p)
+		require.Equal(t, alh.Bytes(), p)
 	}
 }
 
 func TestImmudbStoreConsistencyProof(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreConsistencyProof)
+}
+
+func testImmudbStoreConsistencyProof(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 
@@ -2104,7 +2140,11 @@ func TestImmudbStoreConsistencyProof(t *testing.T) {
 }
 
 func TestImmudbStoreConsistencyProofAgainstLatest(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreConsistencyProofAgainstLatest)
+}
+
+func testImmudbStoreConsistencyProofAgainstLatest(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
 
@@ -2165,9 +2205,13 @@ func TestImmudbStoreConsistencyProofAgainstLatest(t *testing.T) {
 }
 
 func TestImmudbStoreConsistencyProofReopened(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreConsistencyProofReopened)
+}
+
+func testImmudbStoreConsistencyProofReopened(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(dir, opts)
 	require.NoError(t, err)
 	require.NotNil(t, immuStore)
@@ -2271,6 +2315,10 @@ func TestImmudbStoreConsistencyProofReopened(t *testing.T) {
 }
 
 func TestReOpeningImmudbStore(t *testing.T) {
+	forEachAlgorithm(t, testReOpeningImmudbStore)
+}
+
+func testReOpeningImmudbStore(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
 	itCount := 3
@@ -2278,7 +2326,7 @@ func TestReOpeningImmudbStore(t *testing.T) {
 	eCount := 10
 
 	for it := 0; it < itCount; it++ {
-		opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+		opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 		immuStore, err := Open(dir, opts)
 		require.NoError(t, err)
 
@@ -2350,9 +2398,13 @@ func TestReOpeningWithCompressionEnabledImmudbStore(t *testing.T) {
 }
 
 func TestUncommittedTxOverwriting(t *testing.T) {
+	forEachAlgorithm(t, testUncommittedTxOverwriting)
+}
+
+func testUncommittedTxOverwriting(t *testing.T, alg digest.Algorithm) {
 	path := t.TempDir()
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithMaxConcurrency(3)
 
@@ -2446,7 +2498,7 @@ func TestUncommittedTxOverwriting(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, tx)
 
-		entrySpecDigest, err := EntrySpecDigestFor(tx.header.Version)
+		entrySpecDigest, err := EntrySpecDigestFor(tx.header.Version, tx.alg)
 		require.NoError(t, err)
 		require.NotNil(t, entrySpecDigest)
 
@@ -2478,15 +2530,19 @@ func TestUncommittedTxOverwriting(t *testing.T) {
 }
 
 func TestExportAndReplicateTx(t *testing.T) {
+	forEachAlgorithm(t, testExportAndReplicateTx)
+}
+
+func testExportAndReplicateTx(t *testing.T, alg digest.Algorithm) {
 	primaryDir := t.TempDir()
 
-	primaryStore, err := Open(primaryDir, DefaultOptions())
+	primaryStore, err := Open(primaryDir, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 	defer immustoreClose(t, primaryStore)
 
 	replicaDir := t.TempDir()
 
-	replicaStore, err := Open(replicaDir, DefaultOptions())
+	replicaStore, err := Open(replicaDir, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 	defer immustoreClose(t, replicaStore)
 
@@ -2637,15 +2693,19 @@ func TestExportAndReplicateTxSimultaneousWriters(t *testing.T) {
 }
 
 func TestExportAndReplicateTxDisorderedReplication(t *testing.T) {
+	forEachAlgorithm(t, testExportAndReplicateTxDisorderedReplication)
+}
+
+func testExportAndReplicateTxDisorderedReplication(t *testing.T, alg digest.Algorithm) {
 	primaryDir := t.TempDir()
 
-	primaryStore, err := Open(primaryDir, DefaultOptions())
+	primaryStore, err := Open(primaryDir, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 	defer immustoreClose(t, primaryStore)
 
 	replicaDir := t.TempDir()
 
-	replicaOpts := DefaultOptions().WithMaxConcurrency(100)
+	replicaOpts := DefaultOptions().WithHashAlgorithm(alg).WithMaxConcurrency(100)
 	replicaStore, err := Open(replicaDir, replicaOpts)
 	require.NoError(t, err)
 	defer immustoreClose(t, replicaStore)
@@ -3285,9 +3345,13 @@ func BenchmarkConcurrentRandomGet(b *testing.B) {
 }
 
 func TestImmudbStoreIncompleteCommitWrite(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreIncompleteCommitWrite)
+}
+
+func testImmudbStoreIncompleteCommitWrite(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithPreallocFiles(false)
 
@@ -3349,9 +3413,13 @@ func TestImmudbStoreIncompleteCommitWrite(t *testing.T) {
 }
 
 func TestImmudbStoreTruncatedCommitLog(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreTruncatedCommitLog)
+}
+
+func testImmudbStoreTruncatedCommitLog(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithPreallocFiles(false)
 
@@ -3466,12 +3534,16 @@ func TestImmudbStoreTruncatedCommitLog(t *testing.T) {
 // The fix grows the recovery buffer when the on-disk backlog exceeds the
 // runtime cap (precommit_buffer.go:grow + immustore.go:OpenStore retry).
 func TestImmudbStoreRecoversBacklogLargerThanMaxActiveTransactions(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreRecoversBacklogLargerThanMaxActiveTransactions)
+}
+
+func testImmudbStoreRecoversBacklogLargerThanMaxActiveTransactions(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
 	const totalTxs = 30
 	const recoveryCap = 8
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithPreallocFiles(false).
 		WithMaxActiveTransactions(100) // generous on the write path
@@ -3501,7 +3573,7 @@ func TestImmudbStoreRecoversBacklogLargerThanMaxActiveTransactions(t *testing.T)
 	// at the start of the file is preserved by truncating relative to the
 	// current size — same pattern as TestImmudbStoreTruncatedCommitLog.
 	const keepTxs = 5
-	dropBytes := int64(totalTxs-keepTxs) * int64(cLogEntrySizeV2)
+	dropBytes := int64(totalTxs-keepTxs) * int64(cLogEntrySizeV2(alg))
 	require.Less(t, dropBytes, stat.Size(), "cLog must be larger than the truncate target")
 	require.NoError(t, os.Truncate(cLogFile, stat.Size()-dropBytes))
 
@@ -3512,7 +3584,7 @@ func TestImmudbStoreRecoversBacklogLargerThanMaxActiveTransactions(t *testing.T)
 
 	// Reopen with the small cap. Pre-fix this errored at the 9th replayed
 	// tx; post-fix the recovery buffer grows to fit.
-	reopenOpts := DefaultOptions().
+	reopenOpts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithPreallocFiles(false).
 		WithMaxActiveTransactions(recoveryCap)
@@ -3699,7 +3771,11 @@ func TestTimeBasedTxLookup(t *testing.T) {
 }
 
 func TestBlTXOrdering(t *testing.T) {
-	opts := DefaultOptions().WithMaxConcurrency(200)
+	forEachAlgorithm(t, testBlTXOrdering)
+}
+
+func testBlTXOrdering(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithMaxConcurrency(200)
 
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
@@ -3828,9 +3904,13 @@ func TestImmudbStoreExternalCommitAllowance(t *testing.T) {
 }
 
 func TestImmudbStorePrecommittedTxLoading(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStorePrecommittedTxLoading)
+}
+
+func testImmudbStorePrecommittedTxLoading(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithSynced(false).
 		WithEmbeddedValues(false).
 		WithExternalCommitAllowance(true)
@@ -4691,9 +4771,13 @@ func TestImmudbStoreWithVLogCache(t *testing.T) {
 }
 
 func TestImmudbStoreTruncateUptoTx_WithMultipleIOConcurrency(t *testing.T) {
+	forEachAlgorithm(t, testImmudbStoreTruncateUptoTx_WithMultipleIOConcurrency)
+}
+
+func testImmudbStoreTruncateUptoTx_WithMultipleIOConcurrency(t *testing.T, alg digest.Algorithm) {
 	fileSize := 1024
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithFileSize(fileSize).
 		WithMaxConcurrency(100).
@@ -4718,7 +4802,7 @@ func TestImmudbStoreTruncateUptoTx_WithMultipleIOConcurrency(t *testing.T) {
 		hdr, err := tx.Commit(context.Background())
 		require.NoError(t, err)
 
-		readTx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		readTx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(hdr.ID, false, readTx)
 		require.NoError(t, err)
@@ -4737,7 +4821,7 @@ func TestImmudbStoreTruncateUptoTx_WithMultipleIOConcurrency(t *testing.T) {
 	require.NoError(t, st.TruncateUptoTx(hdr.ID))
 
 	for i := deletePointTx; i <= 20; i++ {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4785,7 +4869,7 @@ func TestImmudbStoreTruncateUptoTx_WithSingleIOConcurrency(t *testing.T) {
 	require.NoError(t, st.TruncateUptoTx(hdr.ID))
 
 	for i := deletePointTx; i <= 10; i++ {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4797,7 +4881,7 @@ func TestImmudbStoreTruncateUptoTx_WithSingleIOConcurrency(t *testing.T) {
 	}
 
 	for i := deletePointTx - 1; i > 0; i-- {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4847,7 +4931,7 @@ func TestImmudbStoreTruncateUptoTx_ForIdempotency(t *testing.T) {
 	require.NoError(t, st.TruncateUptoTx(hdr.ID))
 
 	for i := deletePointTx; i <= 10; i++ {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4859,7 +4943,7 @@ func TestImmudbStoreTruncateUptoTx_ForIdempotency(t *testing.T) {
 	}
 
 	for i := deletePointTx - 1; i > 0; i-- {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4920,7 +5004,7 @@ func TestImmudbStore_WithConcurrentWritersOnMultipleIO(t *testing.T) {
 	require.NoError(t, st.TruncateUptoTx(hdr.ID))
 
 	for i := deletePointTx; i <= 30; i++ {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4982,7 +5066,7 @@ func TestImmudbStore_WithConcurrentTruncate(t *testing.T) {
 	<-doneCh
 
 	for i := deletePointTx; i <= 20; i++ {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -4994,7 +5078,7 @@ func TestImmudbStore_WithConcurrentTruncate(t *testing.T) {
 	}
 
 	for i := deletePointTx - 1; i > 0; i-- {
-		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		tx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -5007,9 +5091,13 @@ func TestImmudbStore_WithConcurrentTruncate(t *testing.T) {
 }
 
 func TestExportTxWithTruncation(t *testing.T) {
+	forEachAlgorithm(t, testExportTxWithTruncation)
+}
+
+func testExportTxWithTruncation(t *testing.T, alg digest.Algorithm) {
 	fileSize := 1024
 
-	opts := DefaultOptions().
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithEmbeddedValues(false).
 		WithFileSize(fileSize).
 		WithMaxIOConcurrency(1)
@@ -5022,7 +5110,7 @@ func TestExportTxWithTruncation(t *testing.T) {
 
 	// Create a replica store
 	replicaDir := t.TempDir()
-	replicaStore, err := Open(replicaDir, DefaultOptions())
+	replicaStore, err := Open(replicaDir, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 	defer immustoreClose(t, replicaStore)
 
@@ -5057,7 +5145,7 @@ func TestExportTxWithTruncation(t *testing.T) {
 
 		// Validate that the values are not accessible for transactions that are truncated
 		for i := deletePointTx - 1; i > 0; i-- {
-			tx := NewTx(masterStore.MaxTxEntries(), masterStore.MaxKeyLen())
+			tx := NewTx(masterStore.MaxTxEntries(), masterStore.MaxKeyLen(), masterStore.HashAlgorithm())
 
 			err = masterStore.ReadTx(i, false, tx)
 			require.NoError(t, err)
@@ -5082,7 +5170,7 @@ func TestExportTxWithTruncation(t *testing.T) {
 
 		// Validate that the alh is matching with master when data is exported to replica
 		for i := uint64(1); i <= 10; i++ {
-			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen())
+			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen(), replicaStore.HashAlgorithm())
 
 			err = replicaStore.ReadTx(i, false, tx)
 			require.NoError(t, err)
@@ -5094,7 +5182,7 @@ func TestExportTxWithTruncation(t *testing.T) {
 
 		// Validate that the values are not copied on replica for truncated transaction on master
 		for i := deletePointTx - 1; i > 0; i-- {
-			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen())
+			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen(), replicaStore.HashAlgorithm())
 
 			err = replicaStore.ReadTx(i, false, tx)
 			require.NoError(t, err)
@@ -5108,7 +5196,7 @@ func TestExportTxWithTruncation(t *testing.T) {
 
 		// Validate that the values are copied on replica for non truncated transaction on master
 		for i := deletePointTx; i <= 10; i++ {
-			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen())
+			tx := NewTx(replicaStore.MaxTxEntries(), replicaStore.MaxKeyLen(), replicaStore.HashAlgorithm())
 
 			err = replicaStore.ReadTx(i, false, tx)
 			require.NoError(t, err)
@@ -5123,7 +5211,11 @@ func TestExportTxWithTruncation(t *testing.T) {
 }
 
 func TestImmudbStoreTxMetadata(t *testing.T) {
-	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
+	forEachAlgorithm(t, testImmudbStoreTxMetadata)
+}
+
+func testImmudbStoreTxMetadata(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithSynced(false).WithMaxConcurrency(1)
 
 	immuStore, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
@@ -5146,7 +5238,7 @@ func TestImmudbStoreTxMetadata(t *testing.T) {
 		require.Equal(t, uint64(1), valRef.Tx())
 		require.Equal(t, uint64(1), valRef.HC())
 		require.Equal(t, uint32(3), valRef.Len())
-		require.Equal(t, sha256.Sum256([]byte{3, 2, 1}), valRef.HVal())
+		require.Equal(t, alg.Sum([]byte{3, 2, 1}), valRef.HVal())
 
 		require.True(t, valRef.TxMetadata().HasTruncatedTxID())
 		trid, err := valRef.TxMetadata().GetTruncatedTxID()
@@ -5177,7 +5269,7 @@ func TestImmudbStoreTxMetadata(t *testing.T) {
 		require.Nil(t, valRef.TxMetadata())
 		require.Equal(t, uint64(2), valRef.HC())
 		require.Equal(t, uint32(3), valRef.Len())
-		require.Equal(t, sha256.Sum256([]byte{1, 1, 1}), valRef.HVal())
+		require.Equal(t, alg.Sum([]byte{1, 1, 1}), valRef.HVal())
 	})
 
 }
@@ -5229,7 +5321,7 @@ func TestImmudbStoreTruncateUptoTx_WithDataPostTruncationPoint(t *testing.T) {
 		hdr, err = tx.Commit(context.Background())
 		require.NoError(t, err)
 
-		rtx := NewTx(st.MaxTxEntries(), st.MaxKeyLen())
+		rtx := NewTx(st.MaxTxEntries(), st.MaxKeyLen(), st.HashAlgorithm())
 
 		err = st.ReadTx(hdr.ID, false, rtx)
 		require.NoError(t, err)
@@ -5267,7 +5359,11 @@ func TestCommitOfEmptyTxWithMetadata(t *testing.T) {
 }
 
 func TestImmudbStore_ExportTxWithEmptyValues(t *testing.T) {
-	opts := DefaultOptions().WithEmbeddedValues(false)
+	forEachAlgorithm(t, testImmudbStore_ExportTxWithEmptyValues)
+}
+
+func testImmudbStore_ExportTxWithEmptyValues(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).WithEmbeddedValues(false)
 
 	st, err := Open(t.TempDir(), opts)
 	require.NoError(t, err)
@@ -5408,4 +5504,10 @@ func TestIndexingChanges(t *testing.T) {
 	_, _, err = st.GetWithPrefixAndFilters(context.Background(), []byte("k1"), []byte("k1"))
 	require.ErrorIs(t, err, ErrKeyNotFound)
 
+}
+
+func forEachAlgorithm(t *testing.T, f func(t *testing.T, alg digest.Algorithm)) {
+	for _, alg := range []digest.Algorithm{digest.SHA256, digest.SHA384, digest.SHA512} {
+		t.Run(alg.String(), func(t *testing.T) { f(t, alg) })
+	}
 }

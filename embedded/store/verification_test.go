@@ -18,43 +18,43 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"path/filepath"
 	"testing"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/pkg/fs"
 	"github.com/stretchr/testify/require"
 )
 
 func TestVerifyLinearProofEdgeCases(t *testing.T) {
-	require.False(t, VerifyLinearProof(nil, 0, 0, sha256.Sum256(nil), sha256.Sum256(nil)))
-	require.False(t, VerifyLinearProof(&LinearProof{}, 0, 0, sha256.Sum256(nil), sha256.Sum256(nil)))
+	require.False(t, VerifyLinearProof(nil, 0, 0, digest.SHA256.Sum(nil), digest.SHA256.Sum(nil)))
+	require.False(t, VerifyLinearProof(&LinearProof{}, 0, 0, digest.SHA256.Sum(nil), digest.SHA256.Sum(nil)))
 
 	require.True(t,
 		VerifyLinearProof(
-			&LinearProof{Terms: [][sha256.Size]byte{sha256.Sum256(nil)}, SourceTxID: 1, TargetTxID: 1},
+			&LinearProof{Terms: []digest.Digest{digest.SHA256.Sum(nil)}, SourceTxID: 1, TargetTxID: 1},
 			1,
 			1,
-			sha256.Sum256(nil),
-			sha256.Sum256(nil),
+			digest.SHA256.Sum(nil),
+			digest.SHA256.Sum(nil),
 		),
 	)
 
 	require.False(t,
 		VerifyLinearProof(
-			&LinearProof{Terms: [][sha256.Size]byte{sha256.Sum256(nil)}, SourceTxID: 1, TargetTxID: 2},
+			&LinearProof{Terms: []digest.Digest{digest.SHA256.Sum(nil)}, SourceTxID: 1, TargetTxID: 2},
 			1,
 			2,
-			sha256.Sum256(nil),
-			sha256.Sum256(nil),
+			digest.SHA256.Sum(nil),
+			digest.SHA256.Sum(nil),
 		),
 	)
 }
 
 func TestVerifyDualProofEdgeCases(t *testing.T) {
-	require.False(t, VerifyDualProof(nil, 0, 0, sha256.Sum256(nil), sha256.Sum256(nil)))
-	require.False(t, VerifyDualProof(&DualProof{}, 0, 0, sha256.Sum256(nil), sha256.Sum256(nil)))
+	require.False(t, VerifyDualProof(nil, 0, 0, digest.SHA256.Sum(nil), digest.SHA256.Sum(nil)))
+	require.False(t, VerifyDualProof(&DualProof{}, 0, 0, digest.SHA256.Sum(nil), digest.SHA256.Sum(nil)))
 
 	opts := DefaultOptions().WithSynced(false).WithMaxConcurrency(1)
 	immuStore, err := Open(t.TempDir(), opts)

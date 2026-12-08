@@ -17,8 +17,9 @@ limitations under the License.
 package store
 
 import (
-	"crypto/sha256"
 	"fmt"
+
+	"github.com/codenotary/immudb/embedded/digest"
 )
 
 type TxReader struct {
@@ -29,7 +30,7 @@ type TxReader struct {
 	skipIntegrityCheck bool
 
 	CurrTxID uint64
-	CurrAlh  [sha256.Size]byte
+	CurrAlh  digest.Digest
 
 	st  *ImmuStore
 	_tx *Tx

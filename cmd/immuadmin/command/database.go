@@ -174,6 +174,7 @@ func (cl *commandline) database(cmd *cobra.Command) {
 		Args: cobra.ExactArgs(1),
 	}
 	addDbUpdateFlags(createCmd)
+	createCmd.Flags().String("hash-algorithm", "", "hash algorithm of the database (sha256, sha384 or sha512), the server default if not set; it can not be changed later")
 
 	loadCmd := &cobra.Command{
 		Use:               "load",
@@ -704,6 +705,11 @@ func prepareDatabaseNullableSettings(flags *pflag.FlagSet) (*schema.DatabaseNull
 		return nil, err
 	}
 
+	ret.HashAlgorithm, err = condString("hash-algorithm")
+	if err != nil {
+		return nil, err
+	}
+
 	ret.ReplicationSettings.Replica, err = condBool("replication-is-replica")
 	if err != nil {
 		return nil, err
@@ -861,6 +867,10 @@ func databaseNullableSettingsStr(settings *schema.DatabaseNullableSettings) stri
 
 	if settings.PreallocFiles != nil {
 		propertiesStr = append(propertiesStr, fmt.Sprintf("prealloc-files: %v", settings.PreallocFiles.GetValue()))
+	}
+
+	if settings.HashAlgorithm != nil {
+		propertiesStr = append(propertiesStr, fmt.Sprintf("hash-algorithm: %s", settings.HashAlgorithm.GetValue()))
 	}
 
 	if settings.WriteTxHeaderVersion != nil {
