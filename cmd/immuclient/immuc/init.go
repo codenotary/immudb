@@ -148,6 +148,10 @@ func (i *immuc) SetValueOnly(v bool) {
 func (i *immuc) WithFileTokenService(tkns tokenservice.TokenService) Client {
 	if i.ImmuClient != nil {
 		i.ImmuClient.WithTokenService(tkns)
+		// a one-shot process knows its database only from the token file, and the signed state covers the name
+		if db, err := tkns.GetDatabase(); err == nil && db != "" {
+			i.ImmuClient.GetOptions().CurrentDatabase = db
+		}
 	}
 	return i
 }

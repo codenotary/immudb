@@ -214,3 +214,23 @@ func TestSetUpTLSHandshake(t *testing.T) {
 		require.ErrorContains(t, err, "protocol version")
 	})
 }
+
+func TestEnsureCertAutoCertKeyMismatch(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+
+	_, err := ensureCert(certPath, keyPath, true, "rsa")
+	require.NoError(t, err)
+
+	_, err = ensureCert(certPath, keyPath, true, "rsa")
+	require.NoError(t, err)
+
+	_, err = ensureCert(certPath, keyPath, true, "mldsa87")
+	require.ErrorContains(t, err, certPath)
+	require.ErrorContains(t, err, keyPath)
+	require.ErrorContains(t, err, "delete both files")
+
+	_, err = ensureCert(certPath, keyPath, false, "mldsa87")
+	require.NoError(t, err)
+}
