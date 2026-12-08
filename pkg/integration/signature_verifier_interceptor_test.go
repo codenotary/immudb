@@ -18,6 +18,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/codenotary/immudb/pkg/api/schema"
@@ -122,4 +123,19 @@ func TestSignatureVerifierInterceptorNoPublicKey(t *testing.T) {
 
 	err := c.SignatureVerifierInterceptor(context.Background(), "/immudb.schema.ImmuService/CurrentState", &empty.Empty{}, state, nil, invoker, nil)
 	require.ErrorContains(t, err, "public key not loaded")
+}
+
+func TestSignatureVerifierInterceptorReturnsInvokerError(t *testing.T) {
+	pk, err := signer.ParsePublicKeyFile("./../../test/signer/ec1.pub")
+	require.NoError(t, err)
+
+	c := ic.NewClient().WithServerSigningPubKey(pk)
+
+	callErr := errors.New("please select a database first")
+	invoker := func(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, opts ...grpc.CallOption) error {
+		return callErr
+	}
+
+	err = c.SignatureVerifierInterceptor(context.Background(), "/immudb.schema.ImmuService/CurrentState", &empty.Empty{}, &schema.ImmutableState{}, nil, invoker, nil)
+	require.ErrorIs(t, err, callErr)
 }
