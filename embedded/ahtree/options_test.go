@@ -21,6 +21,7 @@ import (
 
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +33,7 @@ func TestInvalidOptions(t *testing.T) {
 		{"nil", nil},
 		{"empty", &Options{}},
 		{"FileSize", DefaultOptions().WithFileSize(0)},
+		{"HashAlgorithm", DefaultOptions().WithHashAlgorithm(digest.Algorithm(99))},
 		{"DataCacheSlots", DefaultOptions().WithDataCacheSlots(0)},
 		{"DigestsCacheSlots", DefaultOptions().WithDigestsCacheSlots(0)},
 		{"ReadBufferSize", DefaultOptions().WithReadBufferSize(0)},

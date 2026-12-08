@@ -18,7 +18,7 @@ package integration
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"fmt"
 	"io/ioutil"
 	"log"
@@ -337,7 +337,7 @@ func TestDefaultAuditorRunOnDbWithSignatureFromState(t *testing.T) {
 	testDefaultAuditorRunOnDbWithSignature(t, nil)
 }
 
-func testDefaultAuditorRunOnDbWithSignature(t *testing.T, pk *ecdsa.PublicKey) {
+func testDefaultAuditorRunOnDbWithSignature(t *testing.T, pk crypto.PublicKey) {
 	pKeyPath := "./../../test/signer/ec3.key"
 	bs := servertest.NewBufconnServer(
 		server.DefaultOptions().

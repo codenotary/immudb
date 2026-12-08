@@ -5,7 +5,7 @@ SPDX-License-Identifier: BUSL-1.1
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://mariadb.com/bsl11/
+	https://mariadb.com/bsl11/
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -16,9 +16,9 @@ limitations under the License.
 package store
 
 import (
-	"crypto/sha256"
 	"testing"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,14 +30,14 @@ func TestPrecommitBuffer(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotEnoughData)
 
 	for i := 0; i < size; i++ {
-		err := b.put(uint64(i), sha256.Sum256([]byte{byte(i)}), int64(i*100), i*10)
+		err := b.put(uint64(i), digest.SHA256.Sum([]byte{byte(i)}), int64(i*100), i*10)
 		require.NoError(t, err)
 	}
 
 	_, _, _, _, err = b.readAhead(-1)
 	require.ErrorIs(t, err, ErrIllegalArguments)
 
-	err = b.put(0, sha256.Sum256(nil), 0, 0)
+	err = b.put(0, digest.SHA256.Sum(nil), 0, 0)
 	require.ErrorIs(t, err, ErrBufferIsFull)
 
 	_, _, _, _, err = b.readAhead(size + 1)
@@ -49,7 +49,7 @@ func TestPrecommitBuffer(t *testing.T) {
 			txID, alh, txOff, txSize, err := b.readAhead(i)
 			require.NoError(t, err)
 			require.Equal(t, uint64(i), txID)
-			require.Equal(t, sha256.Sum256([]byte{byte(i)}), alh)
+			require.Equal(t, digest.SHA256.Sum([]byte{byte(i)}), alh)
 			require.Equal(t, int64(i*100), txOff)
 			require.Equal(t, i*10, txSize)
 		}
@@ -69,7 +69,7 @@ func TestPrecommitBuffer(t *testing.T) {
 		txID, alh, txOff, txSize, err := b.readAhead(0)
 		require.NoError(t, err)
 		require.Equal(t, uint64(i), txID)
-		require.Equal(t, sha256.Sum256([]byte{byte(i)}), alh)
+		require.Equal(t, digest.SHA256.Sum([]byte{byte(i)}), alh)
 		require.Equal(t, int64(i*100), txOff)
 		require.Equal(t, i*10, txSize)
 
@@ -81,11 +81,11 @@ func TestPrecommitBuffer(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotEnoughData)
 
 	for i := 0; i < size; i++ {
-		err := b.put(uint64(i), sha256.Sum256([]byte{byte(i)}), int64(i*100), i*10)
+		err := b.put(uint64(i), digest.SHA256.Sum([]byte{byte(i)}), int64(i*100), i*10)
 		require.NoError(t, err)
 	}
 
-	err = b.put(0, sha256.Sum256([]byte{byte(0)}), 0, 0)
+	err = b.put(0, digest.SHA256.Sum([]byte{byte(0)}), 0, 0)
 	require.ErrorIs(t, err, ErrBufferIsFull)
 }
 
@@ -96,10 +96,10 @@ func TestPrecommitBufferGrow(t *testing.T) {
 	b := newPrecommitBuffer(4)
 
 	for i := 0; i < 4; i++ {
-		require.NoError(t, b.put(uint64(i+1), sha256.Sum256([]byte{byte(i + 1)}), int64((i+1)*100), (i+1)*10))
+		require.NoError(t, b.put(uint64(i+1), digest.SHA256.Sum([]byte{byte(i + 1)}), int64((i+1)*100), (i+1)*10))
 	}
 	require.ErrorIs(t,
-		b.put(99, sha256.Sum256([]byte{99}), 9900, 990),
+		b.put(99, digest.SHA256.Sum([]byte{99}), 9900, 990),
 		ErrBufferIsFull,
 		"baseline: 5th put into a 4-slot buffer must reject")
 
@@ -108,14 +108,14 @@ func TestPrecommitBufferGrow(t *testing.T) {
 	b.grow(16)
 
 	for i := 4; i < 14; i++ {
-		require.NoError(t, b.put(uint64(i+1), sha256.Sum256([]byte{byte(i + 1)}), int64((i+1)*100), (i+1)*10))
+		require.NoError(t, b.put(uint64(i+1), digest.SHA256.Sum([]byte{byte(i + 1)}), int64((i+1)*100), (i+1)*10))
 	}
 
 	for i := 0; i < 14; i++ {
 		txID, alh, txOff, txSize, err := b.readAhead(i)
 		require.NoErrorf(t, err, "readAhead(%d)", i)
 		require.Equalf(t, uint64(i+1), txID, "readAhead(%d).txID", i)
-		require.Equalf(t, sha256.Sum256([]byte{byte(i + 1)}), alh, "readAhead(%d).alh", i)
+		require.Equalf(t, digest.SHA256.Sum([]byte{byte(i + 1)}), alh, "readAhead(%d).alh", i)
 		require.Equalf(t, int64((i+1)*100), txOff, "readAhead(%d).txOff", i)
 		require.Equalf(t, (i+1)*10, txSize, "readAhead(%d).txSize", i)
 	}
@@ -134,7 +134,7 @@ func TestPrecommitBufferGrow(t *testing.T) {
 	require.Equal(t, uint64(6), txID, "after advanceReader(5)+grow(32), readAhead(0) must be tx 6")
 
 	// And further puts after grow continue from the last logical slot.
-	require.NoError(t, b.put(99, sha256.Sum256([]byte{99}), 9900, 990))
+	require.NoError(t, b.put(99, digest.SHA256.Sum([]byte{99}), 9900, 990))
 	txID, _, _, _, err = b.readAhead(9)
 	require.NoError(t, err)
 	require.Equal(t, uint64(99), txID)
@@ -154,7 +154,7 @@ func TestPrecommitBufferRecedeWriter(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotEnoughData)
 
 	for i := 0; i < size; i++ {
-		err := b.put(uint64(i), sha256.Sum256([]byte{byte(i)}), int64(i*100), i*10)
+		err := b.put(uint64(i), digest.SHA256.Sum([]byte{byte(i)}), int64(i*100), i*10)
 		require.NoError(t, err)
 	}
 
@@ -167,7 +167,7 @@ func TestPrecommitBufferRecedeWriter(t *testing.T) {
 	require.Equal(t, size/2, b.freeSlots())
 
 	for i := size / 2; i < size; i++ {
-		err := b.put(uint64(i), sha256.Sum256([]byte{byte(i)}), int64(i*100), i*10)
+		err := b.put(uint64(i), digest.SHA256.Sum([]byte{byte(i)}), int64(i*100), i*10)
 		require.NoError(t, err)
 	}
 
@@ -177,7 +177,7 @@ func TestPrecommitBufferRecedeWriter(t *testing.T) {
 	txID, alh, txOff, txSize, err := b.readAhead(0)
 	require.NoError(t, err)
 	require.Zero(t, uint64(0), txID)
-	require.Equal(t, sha256.Sum256([]byte{byte(0)}), alh)
+	require.Equal(t, digest.SHA256.Sum([]byte{byte(0)}), alh)
 	require.Equal(t, int64(0), txOff)
 	require.Equal(t, 0, txSize)
 

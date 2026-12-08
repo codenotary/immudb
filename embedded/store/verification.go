@@ -17,28 +17,42 @@ limitations under the License.
 package store
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 
 	"github.com/codenotary/immudb/embedded/ahtree"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/htree"
 )
 
-func VerifyInclusion(proof *htree.InclusionProof, entryDigest, root [sha256.Size]byte) bool {
+func VerifyInclusion(proof *htree.InclusionProof, entryDigest, root digest.Digest) bool {
 	return htree.VerifyInclusion(proof, entryDigest, root)
 }
 
-func advanceLinearHash(alh [sha256.Size]byte, txID uint64, term [sha256.Size]byte) [sha256.Size]byte {
-	var bs [txIDSize + 2*sha256.Size]byte
+// advanceLinearHash hashes with term's algorithm.
+func advanceLinearHash(alh digest.Digest, txID uint64, term digest.Digest) digest.Digest {
+	var bs [txIDSize + 2*digest.MaxSize]byte
 	binary.BigEndian.PutUint64(bs[:], txID)
-	copy(bs[txIDSize:], alh[:])
-	copy(bs[txIDSize+sha256.Size:], term[:]) // innerHash = hash(ts + mdLen + md + nentries + eH + blTxID + blRoot)
-	return sha256.Sum256(bs[:])              // hash(txID + prevAlh + innerHash)
+	n := txIDSize + alh.CopyTo(bs[txIDSize:])
+	n += term.CopyTo(bs[n:])            // innerHash = hash(ts + mdLen + md + nentries + eH + blTxID + blRoot)
+	return term.Algorithm().Sum(bs[:n]) // hash(txID + prevAlh + innerHash)
 }
 
-func VerifyLinearProof(proof *LinearProof, sourceTxID, targetTxID uint64, sourceAlh, targetAlh [sha256.Size]byte) bool {
+func allOf(alg digest.Algorithm, ds []digest.Digest) bool {
+	for _, d := range ds {
+		if d.Algorithm() != alg {
+			return false
+		}
+	}
+	return true
+}
+
+func VerifyLinearProof(proof *LinearProof, sourceTxID, targetTxID uint64, sourceAlh, targetAlh digest.Digest) bool {
 	if proof == nil || proof.SourceTxID != sourceTxID || proof.TargetTxID != targetTxID {
+		return false
+	}
+
+	if sourceAlh.Algorithm() != targetAlh.Algorithm() || !allOf(targetAlh.Algorithm(), proof.Terms) {
 		return false
 	}
 
@@ -64,8 +78,8 @@ func VerifyLinearAdvanceProof(
 	proof *LinearAdvanceProof,
 	startTxID uint64,
 	endTxID uint64,
-	endAlh [sha256.Size]byte,
-	treeRoot [sha256.Size]byte,
+	endAlh digest.Digest,
+	treeRoot digest.Digest,
 	treeSize uint64,
 ) bool {
 	//
@@ -103,6 +117,10 @@ func VerifyLinearAdvanceProof(
 		return false
 	}
 
+	if endAlh.Algorithm() != treeRoot.Algorithm() || !allOf(endAlh.Algorithm(), proof.LinearProofTerms) {
+		return false
+	}
+
 	calculatedAlh := proof.LinearProofTerms[0] // alh at startTx+1
 	for txID := startTxID + 1; txID < endTxID; txID++ {
 		// Ensure the node in the chain is included in the target Merkle Tree
@@ -124,7 +142,7 @@ func VerifyLinearAdvanceProof(
 	return calculatedAlh == endAlh
 }
 
-func VerifyDualProof(proof *DualProof, sourceTxID, targetTxID uint64, sourceAlh, targetAlh [sha256.Size]byte) bool {
+func VerifyDualProof(proof *DualProof, sourceTxID, targetTxID uint64, sourceAlh, targetAlh digest.Digest) bool {
 	if proof == nil ||
 		proof.SourceTxHeader == nil ||
 		proof.TargetTxHeader == nil ||
@@ -134,6 +152,13 @@ func VerifyDualProof(proof *DualProof, sourceTxID, targetTxID uint64, sourceAlh,
 	}
 
 	if proof.SourceTxHeader.ID == 0 || proof.SourceTxHeader.ID > proof.TargetTxHeader.ID {
+		return false
+	}
+
+	alg := targetAlh.Algorithm()
+	if sourceAlh.Algorithm() != alg ||
+		!proof.SourceTxHeader.hasAlgorithm(alg) ||
+		!proof.TargetTxHeader.hasAlgorithm(alg) {
 		return false
 	}
 
@@ -234,35 +259,40 @@ func VerifyDualProof(proof *DualProof, sourceTxID, targetTxID uint64, sourceAlh,
 	return true
 }
 
-func leafFor(d [sha256.Size]byte) [sha256.Size]byte {
-	var b [1 + sha256.Size]byte
+func leafFor(d digest.Digest) digest.Digest {
+	var b [1 + digest.MaxSize]byte
 	b[0] = ahtree.LeafPrefix
-	copy(b[1:], d[:])
-	return sha256.Sum256(b[:])
+	n := d.CopyTo(b[1:])
+	return d.Algorithm().Sum(b[:1+n])
 }
 
-type EntrySpecDigest func(kv *EntrySpec) [sha256.Size]byte
+type EntrySpecDigest func(kv *EntrySpec) digest.Digest
 
-func EntrySpecDigestFor(version int) (EntrySpecDigest, error) {
+func EntrySpecDigestFor(version int, alg digest.Algorithm) (EntrySpecDigest, error) {
+	if alg.Size() == 0 {
+		return nil, digest.ErrUnknownAlgorithm
+	}
+
 	switch version {
 	case 0:
-		return EntrySpecDigest_v0, nil
+		return func(kv *EntrySpec) digest.Digest { return EntrySpecDigest_v0(kv, alg) }, nil
 	case 1:
-		return EntrySpecDigest_v1, nil
+		return func(kv *EntrySpec) digest.Digest { return EntrySpecDigest_v1(kv, alg) }, nil
 	}
 
 	return nil, ErrUnsupportedTxVersion
 }
 
-func EntrySpecDigest_v0(kv *EntrySpec) [sha256.Size]byte {
-	b := make([]byte, len(kv.Key)+sha256.Size)
+func EntrySpecDigest_v0(kv *EntrySpec, alg digest.Algorithm) digest.Digest {
+	b := make([]byte, len(kv.Key)+alg.Size())
 	copy(b[:], kv.Key)
-	hvalue := sha256.Sum256(kv.Value)
-	copy(b[len(kv.Key):], hvalue[:])
-	return sha256.Sum256(b)
+	hvalue := alg.Sum(kv.Value)
+	hvalue.CopyTo(b[len(kv.Key):])
+	return alg.Sum(b)
 }
 
-func EntrySpecDigest_v1(kv *EntrySpec) [sha256.Size]byte {
+// EntrySpecDigest_v1 hashes with alg; a truncated value's HashValue from another algorithm yields a digest no tx contains.
+func EntrySpecDigest_v1(kv *EntrySpec, alg digest.Algorithm) digest.Digest {
 	var mdbs []byte
 
 	if kv.Metadata != nil {
@@ -272,7 +302,7 @@ func EntrySpecDigest_v1(kv *EntrySpec) [sha256.Size]byte {
 	mdLen := len(mdbs)
 	kLen := len(kv.Key)
 
-	b := make([]byte, sszSize+mdLen+sszSize+kLen+sha256.Size)
+	b := make([]byte, sszSize+mdLen+sszSize+kLen+digest.MaxSize)
 	i := 0
 
 	binary.BigEndian.PutUint16(b[i:], uint16(mdLen))
@@ -287,21 +317,20 @@ func EntrySpecDigest_v1(kv *EntrySpec) [sha256.Size]byte {
 	copy(b[i:], kv.Key)
 	i += len(kv.Key)
 
-	var hvalue [sha256.Size]byte
+	var hvalue digest.Digest
 
 	if kv.IsValueTruncated {
 		hvalue = kv.HashValue
 	} else {
-		hvalue = sha256.Sum256(kv.Value)
+		hvalue = alg.Sum(kv.Value)
 	}
 
-	copy(b[i:], hvalue[:])
-	i += sha256.Size
+	i += hvalue.CopyTo(b[i:])
 
-	return sha256.Sum256(b[:i])
+	return alg.Sum(b[:i])
 }
 
-func VerifyDualProofV2(proof *DualProofV2, sourceTxID, targetTxID uint64, sourceAlh, targetAlh [sha256.Size]byte) error {
+func VerifyDualProofV2(proof *DualProofV2, sourceTxID, targetTxID uint64, sourceAlh, targetAlh digest.Digest) error {
 	if proof == nil ||
 		proof.SourceTxHeader == nil ||
 		proof.TargetTxHeader == nil ||
@@ -313,6 +342,13 @@ func VerifyDualProofV2(proof *DualProofV2, sourceTxID, targetTxID uint64, source
 
 	if sourceTxID > targetTxID {
 		return ErrSourceTxNewerThanTargetTx
+	}
+
+	alg := targetAlh.Algorithm()
+	if sourceAlh.Algorithm() != alg ||
+		!proof.SourceTxHeader.hasAlgorithm(alg) ||
+		!proof.TargetTxHeader.hasAlgorithm(alg) {
+		return fmt.Errorf("%w: hash algorithm mismatch", ErrIllegalArguments)
 	}
 
 	cSourceAlh := proof.SourceTxHeader.Alh()

@@ -136,13 +136,16 @@ func (s *ImmuServer) StreamVerifiableGet(req *schema.VerifiableGetRequest, str s
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader)
+		if err != nil {
+			return err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)
@@ -269,13 +272,16 @@ func (s *ImmuServer) StreamVerifiableSet(str schema.ImmuService_StreamVerifiable
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(verifiableTx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(verifiableTx.DualProof.TargetTxHeader)
+		if err != nil {
+			return err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)

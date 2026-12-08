@@ -19,6 +19,11 @@ package immuc_test
 import (
 	"testing"
 
+	test "github.com/codenotary/immudb/cmd/immuclient/immuclienttest"
+	"github.com/codenotary/immudb/pkg/client"
+	"github.com/codenotary/immudb/pkg/client/tokenservice"
+	"github.com/codenotary/immudb/pkg/server"
+	"github.com/codenotary/immudb/pkg/server/servertest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,4 +82,38 @@ func TestCreateDatabase(t *testing.T) {
 	msg, err = ic.Imc.UseDatabase([]string{"newdb"})
 	require.NoError(t, err, "UseDatabase fail")
 	require.Contains(t, msg, "newdb", "UseDatabase failed")
+}
+
+func TestVerifiedGetOnUsedDatabaseFromTokenFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	options := server.DefaultOptions().WithDir(t.TempDir()).WithSigningKey("./../../../test/signer/ec1.key")
+	bs := servertest.NewBufconnServer(options)
+	bs.Start()
+	t.Cleanup(func() { bs.Stop() })
+
+	hds := &test.HomedirServiceMock{}
+	stateDir := t.TempDir()
+
+	ic := test.NewClientTest(&test.PasswordReader{Pass: []string{"immudb"}},
+		tokenservice.NewFileTokenService().WithHds(hds), client.DefaultOptions().WithDir(stateDir))
+	ic.Connect(bs.Dialer)
+	ic.Login("immudb")
+
+	_, err := ic.Imc.CreateDatabase([]string{"mydb"})
+	require.NoError(t, err)
+	_, err = ic.Imc.UseDatabase([]string{"mydb"})
+	require.NoError(t, err)
+	_, err = ic.Imc.VerifiedSet([]string{"key", "val"})
+	require.NoError(t, err)
+
+	// a second process that only has the token file
+	ic2 := test.NewClientTest(&test.PasswordReader{},
+		tokenservice.NewFileTokenService().WithHds(hds),
+		client.DefaultOptions().WithDir(stateDir).WithServerSigningPubKey("./../../../test/signer/ec1.pub"))
+	ic2.Connect(bs.Dialer)
+
+	msg, err := ic2.Imc.VerifiedGet([]string{"key"})
+	require.NoError(t, err)
+	require.Contains(t, msg, "val")
 }

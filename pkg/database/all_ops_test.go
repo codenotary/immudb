@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/embedded/tbtree"
@@ -169,15 +170,17 @@ func TestSetBatch(t *testing.T) {
 			require.Equal(t, value, vitem.Entry.Value)
 			require.Equal(t, entry.Tx, vitem.Entry.Tx)
 
-			tx := schema.TxFromProto(vitem.VerifiableTx.Tx)
+			tx, err := schema.TxFromProto(vitem.VerifiableTx.Tx)
+			require.NoError(t, err)
 
 			entrySpec := EncodeEntrySpec(vitem.Entry.Key, schema.KVMetadataFromProto(vitem.Entry.Metadata), vitem.Entry.Value)
 
-			entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version))
+			entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version), digest.SHA256)
 			require.NoError(t, err)
 			require.NotNil(t, entrySpecDigest)
 
-			inclusionProof := schema.InclusionProofFromProto(vitem.InclusionProof)
+			inclusionProof, err := schema.InclusionProofFromProto(vitem.InclusionProof)
+			require.NoError(t, err)
 			verifies := store.VerifyInclusion(
 				inclusionProof,
 				entrySpecDigest(entrySpec),
