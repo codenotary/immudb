@@ -372,7 +372,7 @@ func main() {
 					panic(err)
 				}
 
-				entrySpecDigest, err := store.EntrySpecDigestFor(tx.Header().Version)
+				entrySpecDigest, err := store.EntrySpecDigestFor(tx.Header().Version, immuStore.HashAlgorithm())
 				if err != nil {
 					panic(err)
 				}

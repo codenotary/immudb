@@ -309,7 +309,7 @@ func TestStoreScanWithTruncation(t *testing.T) {
 		require.NoError(t, c.TruncateUptoTx(context.Background(), deletePointTx))
 
 		for i := deletePointTx; i < 10; i++ {
-			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 			err := db.st.ReadTx(i, false, tx)
 			require.NoError(t, err)
@@ -321,7 +321,7 @@ func TestStoreScanWithTruncation(t *testing.T) {
 		}
 
 		for i := deletePointTx - 1; i > 0; i-- {
-			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 			err := db.st.ReadTx(i, false, tx)
 			require.NoError(t, err)

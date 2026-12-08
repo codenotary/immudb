@@ -103,7 +103,12 @@ func PrintTx(tx *schema.Tx, verified bool) string {
 	str.WriteString(fmt.Sprintf("tx:		%d\n", tx.Header.Id))
 	str.WriteString(fmt.Sprintf("time:		%s\n", time.Unix(int64(tx.Header.Ts), 0)))
 	str.WriteString(fmt.Sprintf("entries:	%d\n", tx.Header.Nentries))
-	str.WriteString(fmt.Sprintf("hash:		%x\n", schema.TxHeaderFromProto(tx.Header).Alh()))
+	hdr, err := schema.TxHeaderFromProto(tx.Header)
+	if err != nil {
+		str.WriteString(fmt.Sprintf("hash:		%v\n", err))
+	} else {
+		str.WriteString(fmt.Sprintf("hash:		%x\n", hdr.Alh().Bytes()))
+	}
 	if verified {
 		str.WriteString(fmt.Sprintf("verified:	%t \n", verified))
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
 	"github.com/codenotary/immudb/embedded/cache"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/embedded/tbtree"
 	"github.com/codenotary/immudb/pkg/helpers/semaphore"
@@ -156,6 +157,7 @@ type Options struct {
 	CompressionLevel  int
 	EmbeddedValues    bool
 	PreallocFiles     bool
+	HashAlgorithm     digest.Algorithm
 
 	// options below affect indexing
 	IndexOpts *IndexOptions
@@ -393,6 +395,9 @@ func (opts *Options) Validate() error {
 	if opts.FileSize <= 0 || opts.FileSize >= MaxFileSize {
 		return fmt.Errorf("%w: invalid FileSize", ErrInvalidOptions)
 	}
+	if opts.HashAlgorithm.Size() == 0 {
+		return fmt.Errorf("%w: invalid HashAlgorithm", ErrInvalidOptions)
+	}
 	if opts.logger == nil {
 		return fmt.Errorf("%w: invalid log", ErrInvalidOptions)
 	}
@@ -589,6 +594,13 @@ func (opts *Options) WithVLogCacheSize(vLogCacheSize int) *Options {
 // and a warning will be logged.
 func (opts *Options) WithFileSize(fileSize int) *Options {
 	opts.FileSize = fileSize
+	return opts
+}
+
+// WithHashAlgorithm sets the hash algorithm of every tree, chain and proof digest.
+// Like WithFileSize, it only takes effect when creating a new store.
+func (opts *Options) WithHashAlgorithm(alg digest.Algorithm) *Options {
+	opts.HashAlgorithm = alg
 	return opts
 }
 

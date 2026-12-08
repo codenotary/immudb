@@ -28,6 +28,7 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/mocked"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
+	"github.com/codenotary/immudb/embedded/digest"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -529,7 +530,11 @@ func TestReadOnly(t *testing.T) {
 }
 
 func TestAppend(t *testing.T) {
-	opts := DefaultOptions().
+	forEachAlgorithm(t, testAppend)
+}
+
+func testAppend(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithDigestsCacheSlots(100).
 		WithDataCacheSlots(100)
 
@@ -577,7 +582,11 @@ func TestAppend(t *testing.T) {
 }
 
 func TestIntegrity(t *testing.T) {
-	tree, err := Open(t.TempDir(), DefaultOptions())
+	forEachAlgorithm(t, testIntegrity)
+}
+
+func testIntegrity(t *testing.T, alg digest.Algorithm) {
+	tree, err := Open(t.TempDir(), DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 
 	N := 1024
@@ -605,7 +614,7 @@ func TestIntegrity(t *testing.T) {
 			pd[0] = LeafPrefix
 			copy(pd[1:], d)
 
-			verifies := VerifyInclusion(iproof, j, i, sha256.Sum256(pd), r)
+			verifies := VerifyInclusion(iproof, j, i, alg.Sum(pd), r)
 			require.True(t, verifies)
 		}
 	}
@@ -645,7 +654,11 @@ func TestOpenFail(t *testing.T) {
 }
 
 func TestInclusionAndConsistencyProofs(t *testing.T) {
-	tree, err := Open(t.TempDir(), DefaultOptions())
+	forEachAlgorithm(t, testInclusionAndConsistencyProofs)
+}
+
+func testInclusionAndConsistencyProofs(t *testing.T, alg digest.Algorithm) {
+	tree, err := Open(t.TempDir(), DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 
 	N := 1024
@@ -657,7 +670,7 @@ func TestInclusionAndConsistencyProofs(t *testing.T) {
 		iproof, err := tree.InclusionProof(uint64(i), uint64(i))
 		require.NoError(t, err)
 
-		h := sha256.Sum256([]byte{LeafPrefix, byte(i)})
+		h := alg.Sum([]byte{LeafPrefix, byte(i)})
 
 		verifies := VerifyInclusion(iproof, uint64(i), uint64(i), h, r)
 		require.True(t, verifies)
@@ -677,7 +690,7 @@ func TestInclusionAndConsistencyProofs(t *testing.T) {
 			jroot, err := tree.RootAt(uint64(j))
 			require.NoError(t, err)
 
-			h := sha256.Sum256([]byte{LeafPrefix, byte(i)})
+			h := alg.Sum([]byte{LeafPrefix, byte(i)})
 
 			verifies := VerifyInclusion(iproof, uint64(i), uint64(j), h, jroot)
 			require.True(t, verifies)
@@ -697,7 +710,7 @@ func TestInclusionAndConsistencyProofs(t *testing.T) {
 		iproof, err := tree.InclusionProof(uint64(i), uint64(N))
 		require.NoError(t, err)
 
-		h := sha256.Sum256([]byte{LeafPrefix, byte(i)})
+		h := alg.Sum([]byte{LeafPrefix, byte(i)})
 		root, err := tree.RootAt(uint64(i))
 		require.NoError(t, err)
 
@@ -715,13 +728,17 @@ func TestInclusionAndConsistencyProofs(t *testing.T) {
 }
 
 func TestReOpenningImmudbStore(t *testing.T) {
+	forEachAlgorithm(t, testReOpenningImmudbStore)
+}
+
+func testReOpenningImmudbStore(t *testing.T, alg digest.Algorithm) {
 	dir := t.TempDir()
 
 	ItCount := 5
 	ACount := 100
 
 	for it := 0; it < ItCount; it++ {
-		tree, err := Open(dir, DefaultOptions())
+		tree, err := Open(dir, DefaultOptions().WithHashAlgorithm(alg))
 		require.NoError(t, err)
 
 		for i := 0; i < ACount; i++ {
@@ -735,7 +752,7 @@ func TestReOpenningImmudbStore(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	tree, err := Open(dir, DefaultOptions())
+	tree, err := Open(dir, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 
 	for i := 1; i <= ItCount*ACount; i++ {
@@ -745,7 +762,7 @@ func TestReOpenningImmudbStore(t *testing.T) {
 
 			root, _ := tree.RootAt(uint64(j))
 
-			h := sha256.Sum256([]byte{LeafPrefix, byte((i - 1) % ACount)})
+			h := alg.Sum([]byte{LeafPrefix, byte((i - 1) % ACount)})
 
 			verifies := VerifyInclusion(proof, uint64(i), uint64(j), h, root)
 			require.True(t, verifies)
@@ -757,9 +774,13 @@ func TestReOpenningImmudbStore(t *testing.T) {
 }
 
 func TestReset(t *testing.T) {
+	forEachAlgorithm(t, testReset)
+}
+
+func testReset(t *testing.T, alg digest.Algorithm) {
 	path := t.TempDir()
 
-	tree, err := Open(path, DefaultOptions())
+	tree, err := Open(path, DefaultOptions().WithHashAlgorithm(alg))
 	require.NoError(t, err)
 
 	N := 32
@@ -801,7 +822,7 @@ func TestReset(t *testing.T) {
 			jroot, err := tree.RootAt(uint64(j))
 			require.NoError(t, err)
 
-			h := sha256.Sum256([]byte{LeafPrefix, byte(i)})
+			h := alg.Sum([]byte{LeafPrefix, byte(i)})
 
 			verifies := VerifyInclusion(iproof, uint64(i), uint64(j), h, jroot)
 			require.True(t, verifies)
@@ -821,7 +842,7 @@ func TestReset(t *testing.T) {
 		iproof, err := tree.InclusionProof(uint64(i), uint64(N))
 		require.NoError(t, err)
 
-		h := sha256.Sum256([]byte{LeafPrefix, byte(i)})
+		h := alg.Sum([]byte{LeafPrefix, byte(i)})
 		root, err := tree.RootAt(uint64(i))
 		require.NoError(t, err)
 
@@ -840,7 +861,7 @@ func TestReset(t *testing.T) {
 	err = tree.ResetSize(uint64(N))
 	require.ErrorIs(t, err, ErrAlreadyClosed)
 
-	tree, err = Open(path, DefaultOptions().WithReadOnly(true))
+	tree, err = Open(path, DefaultOptions().WithHashAlgorithm(alg).WithReadOnly(true))
 	require.NoError(t, err)
 
 	err = tree.ResetSize(1)
@@ -1016,7 +1037,11 @@ func BenchmarkAppend(b *testing.B) {
 }
 
 func TestAppendAfterReopening(t *testing.T) {
-	opts := DefaultOptions().
+	forEachAlgorithm(t, testAppendAfterReopening)
+}
+
+func testAppendAfterReopening(t *testing.T, alg digest.Algorithm) {
+	opts := DefaultOptions().WithHashAlgorithm(alg).
 		WithWriteBufferSize(1 << 26). //64Mb
 		WithRetryableSync(true).
 		WithAutoSync(true).
@@ -1039,4 +1064,40 @@ func TestAppendAfterReopening(t *testing.T) {
 
 		tree.Close()
 	}
+}
+
+func forEachAlgorithm(t *testing.T, f func(t *testing.T, alg digest.Algorithm)) {
+	for _, alg := range []digest.Algorithm{digest.SHA256, digest.SHA384, digest.SHA512} {
+		t.Run(alg.String(), func(t *testing.T) { f(t, alg) })
+	}
+}
+
+func TestDigestLogStride(t *testing.T) {
+	forEachAlgorithm(t, func(t *testing.T, alg digest.Algorithm) {
+		path := t.TempDir()
+
+		tree, err := Open(path, DefaultOptions().WithHashAlgorithm(alg))
+		require.NoError(t, err)
+
+		for i := 0; i < 4; i++ {
+			_, _, err = tree.Append([]byte{byte(i)})
+			require.NoError(t, err)
+		}
+
+		_, root, err := tree.Root()
+		require.NoError(t, err)
+		require.Equal(t, alg, root.Algorithm())
+
+		require.Equal(t, int64(nodesUpto(4))*int64(alg.Size()), tree.dLogSize)
+		require.NoError(t, tree.Close())
+
+		tree, err = Open(path, DefaultOptions().WithHashAlgorithm(alg))
+		require.NoError(t, err)
+		require.Equal(t, int64(nodesUpto(4))*int64(alg.Size()), tree.dLogSize)
+
+		_, reopened, err := tree.Root()
+		require.NoError(t, err)
+		require.Equal(t, root, reopened)
+		require.NoError(t, tree.Close())
+	})
 }

@@ -687,13 +687,16 @@ func TestStoreVerifiableZAdd(t *testing.T) {
 	require.Equal(t, ekv.Key, vtx.Tx.Entries[0].Key)
 	require.Equal(t, int32(0), vtx.Tx.Entries[0].VLen)
 
-	dualProof := schema.DualProofFromProto(vtx.DualProof)
+	dualProof, err := schema.DualProofFromProto(vtx.DualProof)
+	require.NoError(t, err)
+	hdr, err := schema.TxHeaderFromProto(i1)
+	require.NoError(t, err)
 
 	verifies := store.VerifyDualProof(
 		dualProof,
 		i1.Id,
 		vtx.Tx.Header.Id,
-		schema.TxHeaderFromProto(i1).Alh(),
+		hdr.Alh(),
 		dualProof.TargetTxHeader.Alh(),
 	)
 	require.True(t, verifies)

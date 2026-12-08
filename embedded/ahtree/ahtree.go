@@ -17,7 +17,6 @@ limitations under the License.
 package ahtree
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
 	"github.com/codenotary/immudb/embedded/cache"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/multierr"
 )
 
@@ -80,7 +80,10 @@ type AHtree struct {
 	closed bool
 	mutex  sync.Mutex
 
-	_digests [256 * sha256.Size]byte // pre-allocated array for writing digests
+	alg digest.Algorithm
+
+	_digests [256 * digest.MaxSize]byte // pre-allocated array for writing digests
+	_nodeBuf [digest.MaxSize]byte       // pre-allocated array for reading a digest
 }
 
 func Open(path string, opts *Options) (*AHtree, error) {
@@ -199,6 +202,7 @@ func OpenWith(pLog, dLog, cLog appendable.Appendable, opts *Options) (*AHtree, e
 		syncThld:         opts.syncThld,
 		readOnly:         opts.readOnly,
 		cLogBuf:          cLogBuf,
+		alg:              opts.hashAlgorithm,
 	}
 
 	if cLogSize == 0 {
@@ -229,7 +233,7 @@ func OpenWith(pLog, dLog, cLog appendable.Appendable, opts *Options) (*AHtree, e
 		return nil, ErrorCorruptedData
 	}
 
-	t.dLogSize = int64(nodesUpto(t.latestSyncedNode) * sha256.Size)
+	t.dLogSize = int64(nodesUpto(t.latestSyncedNode)) * int64(t.alg.Size())
 
 	dLogSize, err := dLog.Size()
 	if err != nil {
@@ -243,7 +247,7 @@ func OpenWith(pLog, dLog, cLog appendable.Appendable, opts *Options) (*AHtree, e
 	return t, nil
 }
 
-func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
+func (t *AHtree) Append(d []byte) (n uint64, h digest.Digest, err error) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
@@ -289,8 +293,10 @@ func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
 	b[0] = LeafPrefix
 	copy(b[1:], d) // payload
 
-	h = sha256.Sum256(b)
-	copy(t._digests[:], h[:])
+	dSize := t.alg.Size()
+
+	h = t.alg.Sum(b)
+	h.CopyTo(t._digests[:])
 	dCount := 1
 
 	w := n - 1
@@ -299,20 +305,15 @@ func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
 
 	for w > 0 {
 		if w%2 == 1 {
-			b := [1 + sha256.Size*2]byte{NodePrefix}
-
 			hkl, nErr := t.node(k, l)
 			if nErr != nil {
 				err = nErr
 				return
 			}
 
-			copy(b[1:], hkl[:])
-			copy(b[1+sha256.Size:], h[:])
+			nodeHash(&h, &hkl, &h)
 
-			h = sha256.Sum256(b[:])
-
-			copy(t._digests[dCount*sha256.Size:], h[:])
+			h.CopyTo(t._digests[dCount*dSize:])
 			dCount++
 		}
 
@@ -327,7 +328,7 @@ func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
 		return
 	}
 
-	_, _, err = t.dLog.Append(t._digests[:dCount*sha256.Size])
+	_, _, err = t.dLog.Append(t._digests[:dCount*dSize])
 	if err != nil {
 		return
 	}
@@ -338,12 +339,12 @@ func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
 	}
 
 	for i := 0; i < dCount; i++ {
-		var hb [sha256.Size]byte
+		var hb digest.Digest
 
-		hbase := i * sha256.Size
-		copy(hb[:], t._digests[hbase:hbase+sha256.Size])
+		hbase := i * dSize
+		hb = t.alg.Load(t._digests[hbase : hbase+dSize])
 
-		np := uint64(t.dLogSize/sha256.Size) + uint64(i)
+		np := uint64(t.dLogSize/int64(dSize)) + uint64(i)
 		_, _, err = t.dCache.Put(np, hb)
 		if err != nil {
 			return
@@ -366,7 +367,7 @@ func (t *AHtree) Append(d []byte) (n uint64, h [sha256.Size]byte, err error) {
 	}
 
 	t.pLogSize += int64(szSize + len(d))
-	t.dLogSize += int64(dCount * sha256.Size)
+	t.dLogSize += int64(dCount * dSize)
 	t.cLogSize += cLogEntrySize
 
 	return
@@ -428,7 +429,7 @@ func (t *AHtree) ResetSize(newSize uint64) error {
 			return ErrorCorruptedData
 		}
 
-		dLogSize = int64(nodesUpto(uint64(cLogSize/cLogEntrySize)) * sha256.Size)
+		dLogSize = int64(nodesUpto(uint64(cLogSize/cLogEntrySize))) * int64(t.alg.Size())
 
 		dLogFileSize, err := t.dLog.Size()
 		if err != nil {
@@ -444,8 +445,9 @@ func (t *AHtree) ResetSize(newSize uint64) error {
 	for i := cLogSize; i < t.cLogSize; i += cLogEntrySize {
 		t.pCache.Pop(uint64(i / cLogEntrySize))
 	}
-	for i := dLogSize; i < t.dLogSize; i += sha256.Size {
-		t.dCache.Pop(uint64(i / sha256.Size))
+	dSize := int64(t.alg.Size())
+	for i := dLogSize; i < t.dLogSize; i += dSize {
+		t.dCache.Pop(uint64(i / dSize))
 	}
 
 	t.cLogSize = cLogSize
@@ -457,25 +459,27 @@ func (t *AHtree) ResetSize(newSize uint64) error {
 	return nil
 }
 
-func (t *AHtree) node(n uint64, l int) (h [sha256.Size]byte, err error) {
+func (t *AHtree) node(n uint64, l int) (h digest.Digest, err error) {
 	return t.nodeAt(nodesUntil(n) + uint64(l))
 }
 
-func (t *AHtree) nodeAt(i uint64) (h [sha256.Size]byte, err error) {
+func (t *AHtree) nodeAt(i uint64) (h digest.Digest, err error) {
 	v, err := t.dCache.Get(i)
 
 	if err == nil {
-		return v.([sha256.Size]byte), nil
+		return v.(digest.Digest), nil
 	}
 
 	if err != cache.ErrKeyNotFound {
 		return
 	}
 
-	_, err = t.dLog.ReadAt(h[:], int64(i*sha256.Size))
+	dSize := t.alg.Size()
+	_, err = t.dLog.ReadAt(t._nodeBuf[:dSize], int64(i)*int64(dSize))
 	if err != nil {
 		return
 	}
+	h = t.alg.Load(t._nodeBuf[:dSize])
 
 	_, _, err = t.dCache.Put(i, h)
 
@@ -522,7 +526,7 @@ func levelsAt(n uint64) int {
 	return l
 }
 
-func (t *AHtree) InclusionProof(i, j uint64) (p [][sha256.Size]byte, err error) {
+func (t *AHtree) InclusionProof(i, j uint64) (p []digest.Digest, err error) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
@@ -542,8 +546,8 @@ func (t *AHtree) InclusionProof(i, j uint64) (p [][sha256.Size]byte, err error) 
 	return t.inclusionProof(i, j, bits.Len64(j-1))
 }
 
-func (t *AHtree) inclusionProof(i, j uint64, height int) ([][sha256.Size]byte, error) {
-	var proof [][sha256.Size]byte
+func (t *AHtree) inclusionProof(i, j uint64, height int) ([]digest.Digest, error) {
+	var proof []digest.Digest
 
 	for h := height - 1; h >= 0; h-- {
 		if (j-1)&(1<<h) > 0 {
@@ -554,7 +558,7 @@ func (t *AHtree) inclusionProof(i, j uint64, height int) ([][sha256.Size]byte, e
 				if err != nil {
 					return nil, err
 				}
-				proof = append([][sha256.Size]byte{hNode}, proof...)
+				proof = append([]digest.Digest{hNode}, proof...)
 
 				p, err := t.inclusionProof(i, k, h)
 				if err != nil {
@@ -569,14 +573,14 @@ func (t *AHtree) inclusionProof(i, j uint64, height int) ([][sha256.Size]byte, e
 			if err != nil {
 				return nil, err
 			}
-			proof = append([][sha256.Size]byte{n}, proof...)
+			proof = append([]digest.Digest{n}, proof...)
 		}
 	}
 
 	return proof, nil
 }
 
-func (t *AHtree) ConsistencyProof(i, j uint64) (p [][sha256.Size]byte, err error) {
+func (t *AHtree) ConsistencyProof(i, j uint64) (p []digest.Digest, err error) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
@@ -596,8 +600,8 @@ func (t *AHtree) ConsistencyProof(i, j uint64) (p [][sha256.Size]byte, err error
 	return t.consistencyProof(i, j, bits.Len64(j-1))
 }
 
-func (t *AHtree) consistencyProof(i, j uint64, height int) ([][sha256.Size]byte, error) {
-	var proof [][sha256.Size]byte
+func (t *AHtree) consistencyProof(i, j uint64, height int) ([]digest.Digest, error) {
+	var proof []digest.Digest
 
 	for h := height - 1; h >= 0; h-- {
 		if (j-1)&(1<<h) > 0 {
@@ -608,7 +612,7 @@ func (t *AHtree) consistencyProof(i, j uint64, height int) ([][sha256.Size]byte,
 				if err != nil {
 					return nil, err
 				}
-				proof = append([][sha256.Size]byte{hNode}, proof...)
+				proof = append([]digest.Digest{hNode}, proof...)
 
 				if i < k {
 					p, err := t.consistencyProof(i, k, h)
@@ -624,7 +628,7 @@ func (t *AHtree) consistencyProof(i, j uint64, height int) ([][sha256.Size]byte,
 					if err != nil {
 						return nil, err
 					}
-					proof = append([][sha256.Size]byte{hNode}, proof...)
+					proof = append([]digest.Digest{hNode}, proof...)
 				}
 
 				return proof, nil
@@ -634,14 +638,14 @@ func (t *AHtree) consistencyProof(i, j uint64, height int) ([][sha256.Size]byte,
 			if err != nil {
 				return nil, err
 			}
-			proof = append([][sha256.Size]byte{n}, proof...)
+			proof = append([]digest.Digest{n}, proof...)
 
 			if i == j {
 				hNode, err := t.highestNode(i, h)
 				if err != nil {
 					return nil, err
 				}
-				proof = append([][sha256.Size]byte{hNode}, proof...)
+				proof = append([]digest.Digest{hNode}, proof...)
 				return proof, nil
 			}
 		}
@@ -650,7 +654,7 @@ func (t *AHtree) consistencyProof(i, j uint64, height int) ([][sha256.Size]byte,
 	return proof, nil
 }
 
-func (t *AHtree) highestNode(i uint64, d int) ([sha256.Size]byte, error) {
+func (t *AHtree) highestNode(i uint64, d int) (digest.Digest, error) {
 	l := 0
 	for r := d - 1; r >= 0; r-- {
 		if (i-1)&(1<<r) > 0 {
@@ -724,7 +728,7 @@ func (t *AHtree) DataAt(n uint64) ([]byte, error) {
 	return p, err
 }
 
-func (t *AHtree) Root() (n uint64, r [sha256.Size]byte, err error) {
+func (t *AHtree) Root() (n uint64, r digest.Digest, err error) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
@@ -739,14 +743,14 @@ func (t *AHtree) Root() (n uint64, r [sha256.Size]byte, err error) {
 	return
 }
 
-func (t *AHtree) RootAt(n uint64) (r [sha256.Size]byte, err error) {
+func (t *AHtree) RootAt(n uint64) (r digest.Digest, err error) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
 	return t.rootAt(n)
 }
 
-func (t *AHtree) rootAt(n uint64) (r [sha256.Size]byte, err error) {
+func (t *AHtree) rootAt(n uint64) (r digest.Digest, err error) {
 	if t.closed {
 		err = ErrAlreadyClosed
 		return

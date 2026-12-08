@@ -17,9 +17,10 @@ limitations under the License.
 package schema
 
 import (
-	"crypto/sha256"
+	"fmt"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/htree"
 	"github.com/codenotary/immudb/embedded/store"
 )
@@ -43,7 +44,7 @@ func TxEntryToProto(e *store.TxEntry) *TxEntry {
 	return &TxEntry{
 		Key:      e.Key(),
 		Metadata: KVMetadataToProto(e.Metadata()),
-		HValue:   hValue[:],
+		HValue:   hValue.Bytes(),
 		VLen:     int32(e.VLen()),
 	}
 }
@@ -66,32 +67,27 @@ func KVMetadataToProto(md *store.KVMetadata) *KVMetadata {
 	return kvmd
 }
 
-func TxFromProto(stx *Tx) *store.Tx {
-	header := &store.TxHeader{}
-	header.ID = stx.Header.Id
-	header.Ts = stx.Header.Ts
-	header.BlTxID = stx.Header.BlTxId
-	header.BlRoot = DigestFromProto(stx.Header.BlRoot)
-	header.PrevAlh = DigestFromProto(stx.Header.PrevAlh)
-
-	header.Version = int(stx.Header.Version)
-
-	header.Metadata = TxMetadataFromProto(stx.Header.Metadata)
+func TxFromProto(stx *Tx) (*store.Tx, error) {
+	header, err := TxHeaderFromProto(stx.Header)
+	if err != nil {
+		return nil, err
+	}
 
 	entries := make([]*store.TxEntry, len(stx.Entries))
 
-	header.NEntries = int(stx.Header.Nentries)
-	header.Eh = DigestFromProto(stx.Header.EH)
-
 	for i, e := range stx.Entries {
-		entries[i] = store.NewTxEntry(e.Key, KVMetadataFromProto(e.Metadata), int(e.VLen), DigestFromProto(e.HValue), 0)
+		hVal, err := DigestFromProto(e.HValue)
+		if err != nil {
+			return nil, err
+		}
+		entries[i] = store.NewTxEntry(e.Key, KVMetadataFromProto(e.Metadata), int(e.VLen), hVal, 0)
 	}
 
-	tx := store.NewTxWithEntries(header, entries)
+	tx := store.NewTxWithEntries(header, entries, header.Eh.Algorithm())
 
 	tx.BuildHashTree()
 
-	return tx
+	return tx, nil
 }
 
 func KVMetadataFromProto(md *KVMetadata) *store.KVMetadata {
@@ -120,12 +116,17 @@ func InclusionProofToProto(iproof *htree.InclusionProof) *InclusionProof {
 	}
 }
 
-func InclusionProofFromProto(iproof *InclusionProof) *htree.InclusionProof {
+func InclusionProofFromProto(iproof *InclusionProof) (*htree.InclusionProof, error) {
+	terms, err := DigestsFromProto(iproof.Terms)
+	if err != nil {
+		return nil, err
+	}
+
 	return &htree.InclusionProof{
 		Leaf:  int(iproof.Leaf),
 		Width: int(iproof.Width),
-		Terms: DigestsFromProto(iproof.Terms),
-	}
+		Terms: terms,
+	}, nil
 }
 
 func DualProofToProto(dualProof *store.DualProof) *DualProof {
@@ -134,7 +135,7 @@ func DualProofToProto(dualProof *store.DualProof) *DualProof {
 		TargetTxHeader:     TxHeaderToProto(dualProof.TargetTxHeader),
 		InclusionProof:     DigestsToProto(dualProof.InclusionProof),
 		ConsistencyProof:   DigestsToProto(dualProof.ConsistencyProof),
-		TargetBlTxAlh:      dualProof.TargetBlTxAlh[:],
+		TargetBlTxAlh:      dualProof.TargetBlTxAlh.Bytes(),
 		LastInclusionProof: DigestsToProto(dualProof.LastInclusionProof),
 		LinearProof:        LinearProofToProto(dualProof.LinearProof),
 		LinearAdvanceProof: LinearAdvanceProofToProto(dualProof.LinearAdvanceProof),
@@ -157,14 +158,14 @@ func TxHeaderToProto(hdr *store.TxHeader) *TxHeader {
 
 	return &TxHeader{
 		Id:       hdr.ID,
-		PrevAlh:  hdr.PrevAlh[:],
+		PrevAlh:  hdr.PrevAlh.Bytes(),
 		Ts:       hdr.Ts,
 		Version:  int32(hdr.Version),
 		Metadata: TxMetadataToProto(hdr.Metadata),
 		Nentries: int32(hdr.NEntries),
-		EH:       hdr.Eh[:],
+		EH:       hdr.Eh.Bytes(),
 		BlTxId:   hdr.BlTxID,
-		BlRoot:   hdr.BlRoot[:],
+		BlRoot:   hdr.BlRoot.Bytes(),
 	}
 }
 
@@ -210,40 +211,83 @@ func LinearAdvanceProofToProto(proof *store.LinearAdvanceProof) *LinearAdvancePr
 	}
 }
 
-func DualProofFromProto(dproof *DualProof) *store.DualProof {
-	return &store.DualProof{
-		SourceTxHeader:     TxHeaderFromProto(dproof.SourceTxHeader),
-		TargetTxHeader:     TxHeaderFromProto(dproof.TargetTxHeader),
-		InclusionProof:     DigestsFromProto(dproof.InclusionProof),
-		ConsistencyProof:   DigestsFromProto(dproof.ConsistencyProof),
-		TargetBlTxAlh:      DigestFromProto(dproof.TargetBlTxAlh),
-		LastInclusionProof: DigestsFromProto(dproof.LastInclusionProof),
-		LinearProof:        LinearProofFromProto(dproof.LinearProof),
-		LinearAdvanceProof: LinearAdvanceProofFromProto(dproof.LinearAdvanceProof),
+func DualProofFromProto(dproof *DualProof) (*store.DualProof, error) {
+	p := &store.DualProof{}
+	var err error
+
+	if p.SourceTxHeader, err = TxHeaderFromProto(dproof.SourceTxHeader); err != nil {
+		return nil, err
 	}
+	if p.TargetTxHeader, err = TxHeaderFromProto(dproof.TargetTxHeader); err != nil {
+		return nil, err
+	}
+	if p.InclusionProof, err = DigestsFromProto(dproof.InclusionProof); err != nil {
+		return nil, err
+	}
+	if p.ConsistencyProof, err = DigestsFromProto(dproof.ConsistencyProof); err != nil {
+		return nil, err
+	}
+	if p.TargetBlTxAlh, err = DigestFromProto(dproof.TargetBlTxAlh); err != nil {
+		return nil, err
+	}
+	if p.LastInclusionProof, err = DigestsFromProto(dproof.LastInclusionProof); err != nil {
+		return nil, err
+	}
+	if p.LinearProof, err = LinearProofFromProto(dproof.LinearProof); err != nil {
+		return nil, err
+	}
+	if p.LinearAdvanceProof, err = LinearAdvanceProofFromProto(dproof.LinearAdvanceProof); err != nil {
+		return nil, err
+	}
+
+	return p, nil
 }
 
-func DualProofV2FromProto(dproof *DualProofV2) *store.DualProofV2 {
-	return &store.DualProofV2{
-		SourceTxHeader:   TxHeaderFromProto(dproof.SourceTxHeader),
-		TargetTxHeader:   TxHeaderFromProto(dproof.TargetTxHeader),
-		InclusionProof:   DigestsFromProto(dproof.InclusionProof),
-		ConsistencyProof: DigestsFromProto(dproof.ConsistencyProof),
+func DualProofV2FromProto(dproof *DualProofV2) (*store.DualProofV2, error) {
+	p := &store.DualProofV2{}
+	var err error
+
+	if p.SourceTxHeader, err = TxHeaderFromProto(dproof.SourceTxHeader); err != nil {
+		return nil, err
 	}
+	if p.TargetTxHeader, err = TxHeaderFromProto(dproof.TargetTxHeader); err != nil {
+		return nil, err
+	}
+	if p.InclusionProof, err = DigestsFromProto(dproof.InclusionProof); err != nil {
+		return nil, err
+	}
+	if p.ConsistencyProof, err = DigestsFromProto(dproof.ConsistencyProof); err != nil {
+		return nil, err
+	}
+
+	return p, nil
 }
 
-func TxHeaderFromProto(hdr *TxHeader) *store.TxHeader {
-	return &store.TxHeader{
+func TxHeaderFromProto(hdr *TxHeader) (*store.TxHeader, error) {
+	h := &store.TxHeader{
 		ID:       hdr.Id,
-		PrevAlh:  DigestFromProto(hdr.PrevAlh),
 		Ts:       hdr.Ts,
 		Version:  int(hdr.Version),
 		Metadata: TxMetadataFromProto(hdr.Metadata),
 		NEntries: int(hdr.Nentries),
-		Eh:       DigestFromProto(hdr.EH),
 		BlTxID:   hdr.BlTxId,
-		BlRoot:   DigestFromProto(hdr.BlRoot),
 	}
+	var err error
+
+	if h.PrevAlh, err = DigestFromProto(hdr.PrevAlh); err != nil {
+		return nil, err
+	}
+	if h.Eh, err = DigestFromProto(hdr.EH); err != nil {
+		return nil, err
+	}
+	if h.BlRoot, err = DigestFromProto(hdr.BlRoot); err != nil {
+		return nil, err
+	}
+	if h.PrevAlh.Algorithm() != h.Eh.Algorithm() || h.BlRoot.Algorithm() != h.Eh.Algorithm() {
+		return nil, fmt.Errorf("%w: tx header digests use different hash algorithms", store.ErrIllegalArguments)
+	}
+
+	return h, nil
 }
 
 func TxMetadataFromProto(md *TxMetadata) *store.TxMetadata {
@@ -261,53 +305,73 @@ func TxMetadataFromProto(md *TxMetadata) *store.TxMetadata {
 	return txmd
 }
 
-func LinearProofFromProto(lproof *LinearProof) *store.LinearProof {
+func LinearProofFromProto(lproof *LinearProof) (*store.LinearProof, error) {
+	terms, err := DigestsFromProto(lproof.Terms)
+	if err != nil {
+		return nil, err
+	}
+
 	return &store.LinearProof{
 		SourceTxID: lproof.SourceTxId,
 		TargetTxID: lproof.TargetTxId,
-		Terms:      DigestsFromProto(lproof.Terms),
-	}
+		Terms:      terms,
+	}, nil
 }
 
-func LinearAdvanceProofFromProto(laproof *LinearAdvanceProof) *store.LinearAdvanceProof {
+func LinearAdvanceProofFromProto(laproof *LinearAdvanceProof) (*store.LinearAdvanceProof, error) {
 	if laproof == nil {
-		return nil
+		return nil, nil
 	}
 
-	inclusionProofs := make([][][sha256.Size]byte, len(laproof.InclusionProofs))
+	inclusionProofs := make([][]digest.Digest, len(laproof.InclusionProofs))
 	for i, proof := range laproof.InclusionProofs {
-		inclusionProofs[i] = DigestsFromProto(proof.Terms)
+		terms, err := DigestsFromProto(proof.Terms)
+		if err != nil {
+			return nil, err
+		}
+		inclusionProofs[i] = terms
+	}
+
+	linearProofTerms, err := DigestsFromProto(laproof.LinearProofTerms)
+	if err != nil {
+		return nil, err
 	}
 
 	return &store.LinearAdvanceProof{
-		LinearProofTerms: DigestsFromProto(laproof.LinearProofTerms),
+		LinearProofTerms: linearProofTerms,
 		InclusionProofs:  inclusionProofs,
-	}
+	}, nil
 }
 
-func DigestsToProto(terms [][sha256.Size]byte) [][]byte {
+func DigestsToProto(terms []digest.Digest) [][]byte {
 	slicedTerms := make([][]byte, len(terms))
 
 	for i, t := range terms {
-		slicedTerms[i] = make([]byte, sha256.Size)
-		copy(slicedTerms[i], t[:])
+		slicedTerms[i] = t.Bytes()
 	}
 
 	return slicedTerms
 }
 
-func DigestFromProto(slicedDigest []byte) [sha256.Size]byte {
-	var d [sha256.Size]byte
-	copy(d[:], slicedDigest)
-	return d
+// DigestFromProto decodes a digest, inferring its algorithm from its length.
+func DigestFromProto(slicedDigest []byte) (digest.Digest, error) {
+	alg, err := digest.ForSize(len(slicedDigest))
+	if err != nil {
+		return digest.Digest{}, err
+	}
+	return digest.FromBytes(alg, slicedDigest)
 }
 
-func DigestsFromProto(slicedTerms [][]byte) [][sha256.Size]byte {
-	terms := make([][sha256.Size]byte, len(slicedTerms))
+func DigestsFromProto(slicedTerms [][]byte) ([]digest.Digest, error) {
+	terms := make([]digest.Digest, len(slicedTerms))
 
 	for i, t := range slicedTerms {
-		copy(terms[i][:], t)
+		d, err := DigestFromProto(t)
+		if err != nil {
+			return nil, err
+		}
+		terms[i] = d
 	}
 
-	return terms
+	return terms, nil
 }
