@@ -94,7 +94,7 @@ func (s *Snapshot) Set(key, value []byte) error {
 	s.root = nodes[0]
 
 	// Update B-tree depth metric
-	metricsBtreeDepth.WithLabelValues(s.t.path).Set(float64(depth))
+	s.t.metricDepth.Set(float64(depth))
 
 	return nil
 }

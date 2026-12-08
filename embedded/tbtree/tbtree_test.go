@@ -36,6 +36,8 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
 	"github.com/codenotary/immudb/embedded/appendable/singleapp"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1771,4 +1773,33 @@ func TestGetWithPrefix(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, key2, k)
 	})
+}
+
+func TestNodeEntriesMetricsPerPath(t *testing.T) {
+	sampleCount := func(vec *prometheus.HistogramVec, path string) uint64 {
+		m := &dto.Metric{}
+		require.NoError(t, vec.WithLabelValues(path).(prometheus.Histogram).Write(m))
+		return m.GetHistogram().GetSampleCount()
+	}
+
+	path := t.TempDir()
+
+	for i := 0; i < 2; i++ {
+		innerBefore := sampleCount(metricsBtreeInnerNodeEntries, path)
+		leafBefore := sampleCount(metricsBtreeLeafNodeEntries, path)
+
+		tree, err := Open(path, DefaultOptions())
+		require.NoError(t, err)
+
+		for k := 0; k < 1000; k++ {
+			key := make([]byte, 8)
+			binary.BigEndian.PutUint64(key, uint64(i*1000+k))
+			require.NoError(t, tree.Insert(key, key))
+		}
+
+		require.NoError(t, tree.Close())
+
+		require.Greater(t, sampleCount(metricsBtreeInnerNodeEntries, path), innerBefore)
+		require.Greater(t, sampleCount(metricsBtreeLeafNodeEntries, path), leafBefore)
+	}
 }
