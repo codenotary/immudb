@@ -112,7 +112,7 @@ func (s *ImmuServer) Initialize() error {
 	}
 
 	if len(adminPassword) == 0 {
-		s.Logger.Errorf(ErrEmptyAdminPassword.Error())
+		s.Logger.Errorf("%s", ErrEmptyAdminPassword)
 		return ErrEmptyAdminPassword
 	}
 

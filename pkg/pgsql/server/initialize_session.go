@@ -191,7 +191,8 @@ func (s *session) HandleStartup(ctx context.Context) (err error) {
 		transportCredentials = insecure.NewCredentials()
 	} else {
 		config := &tls.Config{
-			RootCAs: s.tlsConfig.RootCAs,
+			RootCAs:          s.tlsConfig.RootCAs,
+			CurvePreferences: s.tlsConfig.CurvePreferences,
 		}
 
 		transportCredentials = credentials.NewTLS(config)

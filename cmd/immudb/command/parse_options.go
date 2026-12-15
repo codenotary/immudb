@@ -136,7 +136,7 @@ func parseOptions() (options *server.Options, err error) {
 		WithMaxSessionAgeTime(viper.GetDuration("max-session-age-time")).
 		WithTimeout(viper.GetDuration("session-timeout"))
 
-	tlsConfig, err := setUpTLS(pkey, certificate, clientcas, mtls, autoCert)
+	tlsConfig, err := setUpTLS(pkey, certificate, clientcas, mtls, autoCert, viper.GetString("tls-min-version"), viper.GetString("tls-key-exchange"), viper.GetString("auto-cert-key"))
 	if err != nil {
 		return options, err
 	}

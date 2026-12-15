@@ -59,7 +59,7 @@ func NewStateService(cache cache.Cache,
 		if err != ErrNoServerUuid {
 			return nil, err
 		}
-		logger.Warningf(err.Error())
+		logger.Warningf("%s", err)
 	}
 
 	return &stateService{

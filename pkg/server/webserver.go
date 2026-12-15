@@ -127,7 +127,7 @@ func localOnlyWithoutAuth(next http.Handler) http.Handler {
 func newGrpcClientConn(grpcAddr string, tlsConfig *tls.Config) (conn *grpc.ClientConn, err error) {
 	var creds credentials.TransportCredentials
 	if tlsConfig != nil {
-		creds = credentials.NewTLS(&tls.Config{RootCAs: tlsConfig.RootCAs})
+		creds = credentials.NewTLS(&tls.Config{RootCAs: tlsConfig.RootCAs, CurvePreferences: tlsConfig.CurvePreferences})
 	} else {
 		creds = insecure.NewCredentials()
 	}

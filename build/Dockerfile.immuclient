@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.25 as build
+FROM --platform=$BUILDPLATFORM golang:1.27 as build
 ARG TARGETARCH
 ARG BUILD_ARCH=${TARGETARCH:-amd64}
 WORKDIR /src

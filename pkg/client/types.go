@@ -17,7 +17,7 @@ limitations under the License.
 package client
 
 import (
-	"crypto/ecdsa"
+	"crypto"
 
 	"github.com/codenotary/immudb/pkg/client/tokenservice"
 	"github.com/codenotary/immudb/pkg/stream"
@@ -59,7 +59,7 @@ func (c *immuClient) WithTokenService(tokenService tokenservice.TokenService) *i
 }
 
 // WithServerSigningPubKey sets up public key for server's state validation.
-func (c *immuClient) WithServerSigningPubKey(publicKey *ecdsa.PublicKey) *immuClient {
+func (c *immuClient) WithServerSigningPubKey(publicKey crypto.PublicKey) *immuClient {
 	c.serverSigningPubKey = publicKey
 	return c
 }
