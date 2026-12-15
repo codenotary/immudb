@@ -17,6 +17,8 @@ limitations under the License.
 package cert
 
 import (
+	"crypto"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -30,10 +32,32 @@ import (
 	"time"
 )
 
-func GenerateSelfSignedCert(certPath, keyPath string, org string, expiration time.Duration) error {
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return fmt.Errorf("failed to generate RSA key: %w", err)
+// GenerateSelfSignedCert writes a self-signed certificate and key; keyType is "rsa" or "mldsa87".
+func GenerateSelfSignedCert(certPath, keyPath string, org string, expiration time.Duration, keyType string) error {
+	var priv crypto.Signer
+	var privBytes []byte
+	keyUsage := x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature
+
+	switch keyType {
+	case "rsa":
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return fmt.Errorf("failed to generate RSA key: %w", err)
+		}
+		priv, privBytes = rsaKey, x509.MarshalPKCS1PrivateKey(rsaKey)
+	case "mldsa87":
+		mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+		if err != nil {
+			return fmt.Errorf("failed to generate ML-DSA-87 key: %w", err)
+		}
+		if privBytes, err = x509.MarshalPKCS8PrivateKey(mldsaKey); err != nil {
+			return fmt.Errorf("failed to marshal ML-DSA-87 key: %w", err)
+		}
+		priv = mldsaKey
+		// ML-DSA is signature-only, so key encipherment does not apply.
+		keyUsage = x509.KeyUsageDigitalSignature
+	default:
+		return fmt.Errorf("unsupported certificate key type %q", keyType)
 	}
 
 	notBefore := time.Now()
@@ -67,11 +91,11 @@ func GenerateSelfSignedCert(certPath, keyPath string, org string, expiration tim
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
 		IPAddresses:  ips,
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		KeyUsage:     keyUsage,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
-	certBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	certBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, priv.Public(), priv)
 	if err != nil {
 		return fmt.Errorf("failed to create certificate: %w", err)
 	}
@@ -85,7 +109,6 @@ func GenerateSelfSignedCert(certPath, keyPath string, org string, expiration tim
 		return fmt.Errorf("failed to write cert file: %w", err)
 	}
 
-	privBytes := x509.MarshalPKCS1PrivateKey(priv)
 	privBytesPem := encodePEM(privBytes, "PRIVATE KEY")
 
 	if err := os.WriteFile(keyPath, privBytesPem, 0600); err != nil {

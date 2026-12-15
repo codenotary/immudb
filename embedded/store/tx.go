@@ -18,16 +18,18 @@ package store
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"io"
 
 	"github.com/codenotary/immudb/embedded/appendable"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/htree"
 )
 
 type Tx struct {
+	alg digest.Algorithm
+
 	header *TxHeader
 
 	entries []*TxEntry
@@ -39,18 +41,18 @@ type TxHeader struct {
 	ID      uint64
 	Ts      int64
 	BlTxID  uint64
-	BlRoot  [sha256.Size]byte
-	PrevAlh [sha256.Size]byte
+	BlRoot  digest.Digest
+	PrevAlh digest.Digest
 
 	Version int
 
 	Metadata *TxMetadata
 
 	NEntries int
-	Eh       [sha256.Size]byte
+	Eh       digest.Digest
 }
 
-func NewTx(nentries int, maxKeyLen int) *Tx {
+func NewTx(nentries int, maxKeyLen int, alg digest.Algorithm) *Tx {
 	entries := make([]*TxEntry, nentries)
 
 	keyBuffer := make([]byte, maxKeyLen*nentries)
@@ -63,13 +65,14 @@ func NewTx(nentries int, maxKeyLen int) *Tx {
 
 	header := &TxHeader{NEntries: len(entries)}
 
-	return NewTxWithEntries(header, entries)
+	return NewTxWithEntries(header, entries, alg)
 }
 
-func NewTxWithEntries(header *TxHeader, entries []*TxEntry) *Tx {
-	htree, _ := htree.New(len(entries))
+func NewTxWithEntries(header *TxHeader, entries []*TxEntry, alg digest.Algorithm) *Tx {
+	htree, _ := htree.New(len(entries), alg)
 
 	return &Tx{
+		alg:     alg,
 		header:  header,
 		entries: entries,
 		htree:   htree,
@@ -101,15 +104,18 @@ func (tx *Tx) Header() *TxHeader {
 }
 
 func (hdr *TxHeader) Bytes() ([]byte, error) {
+	if !hdr.hasAlgorithm(hdr.Eh.Algorithm()) {
+		return nil, fmt.Errorf("%w: tx header digests use different hash algorithms", ErrIllegalArguments)
+	}
+
 	// ID + PrevAlh + Ts + Version + MDLen + MD + NEntries + Eh + BlTxID + BlRoot
-	var b [txIDSize + sha256.Size + tsSize + sszSize + (sszSize + maxTxMetadataLen) + lszSize + sha256.Size + txIDSize + sha256.Size]byte
+	var b [txIDSize + digest.MaxSize + tsSize + sszSize + (sszSize + maxTxMetadataLen) + lszSize + digest.MaxSize + txIDSize + digest.MaxSize]byte
 	i := 0
 
 	binary.BigEndian.PutUint64(b[i:], hdr.ID)
 	i += txIDSize
 
-	copy(b[i:], hdr.PrevAlh[:])
-	i += sha256.Size
+	i += hdr.PrevAlh.CopyTo(b[i:])
 
 	binary.BigEndian.PutUint64(b[i:], uint64(hdr.Ts))
 	i += tsSize
@@ -151,21 +157,30 @@ func (hdr *TxHeader) Bytes() ([]byte, error) {
 	}
 
 	// following records are currently common in versions 0 and 1
-	copy(b[i:], hdr.Eh[:])
-	i += sha256.Size
+	i += hdr.Eh.CopyTo(b[i:])
 
 	binary.BigEndian.PutUint64(b[i:], hdr.BlTxID)
 	i += txIDSize
 
-	copy(b[i:], hdr.BlRoot[:])
-	i += sha256.Size
+	i += hdr.BlRoot.CopyTo(b[i:])
 
 	return b[:i], nil
 }
 
-func (hdr *TxHeader) ReadFrom(b []byte) error {
+// hasAlgorithm reports whether every digest of the header was produced by alg.
+func (hdr *TxHeader) hasAlgorithm(alg digest.Algorithm) bool {
+	return hdr.PrevAlh.Algorithm() == alg && hdr.Eh.Algorithm() == alg && hdr.BlRoot.Algorithm() == alg
+}
+
+// ReadFrom parses a header serialised by Bytes whose digests were produced by alg.
+func (hdr *TxHeader) ReadFrom(b []byte, alg digest.Algorithm) error {
+	dSize := alg.Size()
+	if dSize == 0 {
+		return fmt.Errorf("%w: %w", ErrIllegalArguments, digest.ErrUnknownAlgorithm)
+	}
+
 	// Minimum length with version record
-	if len(b) < txIDSize+sha256.Size+tsSize+2*sszSize+sha256.Size+txIDSize+sha256.Size {
+	if len(b) < txIDSize+dSize+tsSize+2*sszSize+dSize+txIDSize+dSize {
 		return ErrIllegalArguments
 	}
 
@@ -178,8 +193,8 @@ func (hdr *TxHeader) ReadFrom(b []byte) error {
 		return fmt.Errorf("%w: invalid tx ID", ErrIllegalArguments)
 	}
 
-	copy(hdr.PrevAlh[:], b[i:])
-	i += sha256.Size
+	hdr.PrevAlh = alg.Load(b[i:])
+	i += dSize
 
 	hdr.Ts = int64(binary.BigEndian.Uint64(b[i:]))
 	i += tsSize
@@ -202,7 +217,7 @@ func (hdr *TxHeader) ReadFrom(b []byte) error {
 			i += sszSize
 
 			// nentries follows metadata
-			if len(b) < i+mdLen+lszSize || mdLen > maxTxMetadataLen {
+			if len(b) < i+mdLen+lszSize+dSize+txIDSize+dSize || mdLen > maxTxMetadataLen {
 				return ErrCorruptedData
 			}
 
@@ -230,8 +245,8 @@ func (hdr *TxHeader) ReadFrom(b []byte) error {
 	}
 
 	// following records are currently common in versions 0 and 1
-	copy(hdr.Eh[:], b[i:])
-	i += sha256.Size
+	hdr.Eh = alg.Load(b[i:])
+	i += dSize
 
 	hdr.BlTxID = binary.BigEndian.Uint64(b[i:])
 	i += txIDSize
@@ -240,15 +255,19 @@ func (hdr *TxHeader) ReadFrom(b []byte) error {
 		return fmt.Errorf("%w: invalid BlTxID", ErrIllegalArguments)
 	}
 
-	copy(hdr.BlRoot[:], b[i:])
-	i += sha256.Size
+	hdr.BlRoot = alg.Load(b[i:])
+	i += dSize
+
+	if i != len(b) {
+		return fmt.Errorf("%w: tx header length %d does not match %s digests", ErrIllegalArguments, len(b), alg)
+	}
 
 	return nil
 }
 
-func (hdr *TxHeader) innerHash() [sha256.Size]byte {
+func (hdr *TxHeader) innerHash() digest.Digest {
 	// ts + version + (mdLen + md)? + nentries + eH + blTxID + blRoot
-	var b [tsSize + sszSize + (sszSize + maxTxMetadataLen) + lszSize + sha256.Size + txIDSize + sha256.Size]byte
+	var b [tsSize + sszSize + (sszSize + maxTxMetadataLen) + lszSize + digest.MaxSize + txIDSize + digest.MaxSize]byte
 	i := 0
 
 	binary.BigEndian.PutUint64(b[i:], uint64(hdr.Ts))
@@ -288,34 +307,24 @@ func (hdr *TxHeader) innerHash() [sha256.Size]byte {
 
 	// following records are currently common in versions 0 and 1
 
-	copy(b[i:], hdr.Eh[:])
-	i += sha256.Size
+	i += hdr.Eh.CopyTo(b[i:])
 
 	binary.BigEndian.PutUint64(b[i:], hdr.BlTxID)
 	i += txIDSize
 
-	copy(b[i:], hdr.BlRoot[:])
-	i += sha256.Size
+	i += hdr.BlRoot.CopyTo(b[i:])
 
 	// hash(ts + version + (mdLen + md) + nentries + eH + blTxID + blRoot)
-	return sha256.Sum256(b[:i])
+	return hdr.Eh.Algorithm().Sum(b[:i])
 }
 
 // Alh calculates the Accumulative Linear Hash up to this transaction
 // Alh is calculated as hash(txID + prevAlh + hash(ts + nentries + eH + blTxID + blRoot))
 // Inner hash is calculated so to reduce the length of linear proofs
-func (hdr *TxHeader) Alh() [sha256.Size]byte {
-	// txID + prevAlh + innerHash
-	var bi [txIDSize + 2*sha256.Size]byte
-	binary.BigEndian.PutUint64(bi[:], hdr.ID)
-	copy(bi[txIDSize:], hdr.PrevAlh[:])
-
-	// hash(ts + version + (mdLen + md)? + nentries + eH + blTxID + blRoot)
-	innerHash := hdr.innerHash()
-	copy(bi[txIDSize+sha256.Size:], innerHash[:])
-
+// The hash algorithm is the one of Eh; verifiers must check the other digests match it.
+func (hdr *TxHeader) Alh() digest.Digest {
 	// hash(txID + prevAlh + innerHash)
-	return sha256.Sum256(bi[:])
+	return advanceLinearHash(hdr.PrevAlh, hdr.ID, hdr.innerHash())
 }
 
 func (hdr *TxHeader) TxEntryDigest() (TxEntryDigest, error) {
@@ -330,7 +339,7 @@ func (hdr *TxHeader) TxEntryDigest() (TxEntryDigest, error) {
 }
 
 func (tx *Tx) BuildHashTree() error {
-	digests := make([][sha256.Size]byte, tx.header.NEntries)
+	digests := make([]digest.Digest, tx.header.NEntries)
 
 	txEntryDigest, err := tx.header.TxEntryDigest()
 	if err != nil {
@@ -338,7 +347,7 @@ func (tx *Tx) BuildHashTree() error {
 	}
 
 	for i, e := range tx.Entries() {
-		digests[i], err = txEntryDigest(e)
+		err = txEntryDigest(e, &digests[i])
 		if err != nil {
 			return err
 		}
@@ -386,7 +395,7 @@ func (tx *Tx) Proof(key []byte) (*htree.InclusionProof, error) {
 }
 
 func (tx *Tx) readFrom(r *appendable.Reader, skipIntegrityCheck bool) error {
-	tdr := &txDataReader{r: r, skipIntegrityCheck: skipIntegrityCheck}
+	tdr := &txDataReader{r: r, alg: tx.alg, skipIntegrityCheck: skipIntegrityCheck}
 
 	header, err := tdr.readHeader(len(tx.entries))
 	if err != nil {
@@ -412,8 +421,9 @@ func (tx *Tx) readFrom(r *appendable.Reader, skipIntegrityCheck bool) error {
 
 type txDataReader struct {
 	r                  *appendable.Reader
+	alg                digest.Algorithm
 	h                  *TxHeader
-	digests            [][sha256.Size]byte
+	digests            []digest.Digest
 	digestFunc         TxEntryDigest
 	skipIntegrityCheck bool
 }
@@ -444,12 +454,12 @@ func (t *txDataReader) readHeader(maxEntries int) (*TxHeader, error) {
 	}
 	header.BlTxID = blTxID
 
-	_, err = t.r.Read(header.BlRoot[:])
+	err = t.readDigest(&header.BlRoot)
 	if err != nil {
 		return nil, err
 	}
 
-	_, err = t.r.Read(header.PrevAlh[:])
+	err = t.readDigest(&header.PrevAlh)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +534,7 @@ func (t *txDataReader) readHeader(maxEntries int) (*TxHeader, error) {
 			return nil, err
 		}
 
-		t.digests = make([][sha256.Size]byte, 0, header.NEntries)
+		t.digests = make([]digest.Digest, 0, header.NEntries)
 	}
 
 	return header, nil
@@ -584,7 +594,7 @@ func (t *txDataReader) readEntry(entry *TxEntry) error {
 	}
 	entry.vOff = int64(vOff)
 
-	_, err = t.r.Read(entry.hVal[:])
+	err = t.readDigest(&entry.hVal)
 	if err != nil {
 		return err
 	}
@@ -592,21 +602,31 @@ func (t *txDataReader) readEntry(entry *TxEntry) error {
 	entry.readonly = true
 
 	if !t.skipIntegrityCheck {
-		digest, err := t.digestFunc(entry)
+		t.digests = append(t.digests, digest.Digest{})
+
+		err := t.digestFunc(entry, &t.digests[len(t.digests)-1])
 		if err != nil {
+			t.digests = t.digests[:len(t.digests)-1]
 			return err
 		}
-		t.digests = append(t.digests, digest)
 	}
 
 	return nil
 }
 
+func (t *txDataReader) readDigest(d *digest.Digest) error {
+	var b [digest.MaxSize]byte
+	n := t.alg.Size()
+	_, err := t.r.Read(b[:n])
+	*d = t.alg.Load(b[:n])
+	return err
+}
+
 func (t *txDataReader) buildAndValidateHtree(htree *htree.HTree) error {
 	// it's better to consume alh from appendable even if it's not validated
 	// as seuqential tx reading can be done
-	var alh [sha256.Size]byte
-	_, err := t.r.Read(alh[:])
+	var alh digest.Digest
+	err := t.readDigest(&alh)
 	if err != nil {
 		return err
 	}
@@ -634,12 +654,12 @@ type TxEntry struct {
 	kLen     int
 	md       *KVMetadata
 	vLen     int
-	hVal     [sha256.Size]byte
+	hVal     digest.Digest
 	vOff     int64
 	readonly bool
 }
 
-func NewTxEntry(key []byte, md *KVMetadata, vLen int, hVal [sha256.Size]byte, vOff int64) *TxEntry {
+func NewTxEntry(key []byte, md *KVMetadata, vLen int, hVal digest.Digest, vOff int64) *TxEntry {
 	e := &TxEntry{
 		k:    make([]byte, len(key)),
 		kLen: len(key),
@@ -673,7 +693,7 @@ func (e *TxEntry) Metadata() *KVMetadata {
 	return e.md
 }
 
-func (e *TxEntry) HVal() [sha256.Size]byte {
+func (e *TxEntry) HVal() digest.Digest {
 	return e.hVal
 }
 
@@ -685,22 +705,24 @@ func (e *TxEntry) VLen() int {
 	return e.vLen
 }
 
-type TxEntryDigest func(e *TxEntry) ([sha256.Size]byte, error)
+// TxEntryDigest writes the digest of e into dst.
+type TxEntryDigest func(e *TxEntry, dst *digest.Digest) error
 
-func TxEntryDigest_v1_1(e *TxEntry) ([sha256.Size]byte, error) {
+func TxEntryDigest_v1_1(e *TxEntry, dst *digest.Digest) error {
 	if e.md != nil && len(e.md.Bytes()) > 0 {
-		return [sha256.Size]byte{}, ErrMetadataUnsupported
+		return ErrMetadataUnsupported
 	}
 
-	b := make([]byte, e.kLen+sha256.Size)
+	b := make([]byte, e.kLen+e.hVal.Size())
 
 	copy(b[:], e.k[:e.kLen])
-	copy(b[e.kLen:], e.hVal[:])
+	e.hVal.CopyTo(b[e.kLen:])
 
-	return sha256.Sum256(b), nil
+	e.hVal.Algorithm().SumInto(dst, b)
+	return nil
 }
 
-func TxEntryDigest_v1_2(e *TxEntry) ([sha256.Size]byte, error) {
+func TxEntryDigest_v1_2(e *TxEntry, dst *digest.Digest) error {
 	var mdbs []byte
 
 	if e.md != nil {
@@ -709,7 +731,7 @@ func TxEntryDigest_v1_2(e *TxEntry) ([sha256.Size]byte, error) {
 
 	mdLen := len(mdbs)
 
-	b := make([]byte, sszSize+mdLen+sszSize+e.kLen+sha256.Size)
+	b := make([]byte, sszSize+mdLen+sszSize+e.kLen+e.hVal.Size())
 	i := 0
 
 	binary.BigEndian.PutUint16(b[i:], uint16(mdLen))
@@ -724,8 +746,8 @@ func TxEntryDigest_v1_2(e *TxEntry) ([sha256.Size]byte, error) {
 	copy(b[i:], e.k[:e.kLen])
 	i += e.kLen
 
-	copy(b[i:], e.hVal[:])
-	i += sha256.Size
+	i += e.hVal.CopyTo(b[i:])
 
-	return sha256.Sum256(b[:i]), nil
+	e.hVal.Algorithm().SumInto(dst, b[:i])
+	return nil
 }

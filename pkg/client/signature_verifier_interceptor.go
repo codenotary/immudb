@@ -27,7 +27,9 @@ import (
 
 // SignatureVerifierInterceptor verify that provided server signature match with the public key provided
 func (c *immuClient) SignatureVerifierInterceptor(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-	ris := invoker(ctx, method, req, reply, cc, opts...)
+	if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
+		return err
+	}
 	if c.serverSigningPubKey == nil {
 		return status.Error(codes.FailedPrecondition, "public key not loaded")
 	}
@@ -38,5 +40,5 @@ func (c *immuClient) SignatureVerifierInterceptor(ctx context.Context, method st
 			return status.Errorf(codes.InvalidArgument, "unable to verify signature: %s", err)
 		}
 	}
-	return ris
+	return nil
 }
