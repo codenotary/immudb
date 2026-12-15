@@ -1106,6 +1106,9 @@ message DatabaseNullableSettings {
 
   // Enable file preallocation
   NullableBool preallocFiles = 31;
+
+  // Hash algorithm of the database (sha256, sha384 or sha512); set at creation only
+  NullableString hashAlgorithm = 32;
 }
 
 message ReplicationNullableSettings {

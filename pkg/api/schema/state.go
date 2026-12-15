@@ -21,12 +21,33 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/pkg/signer"
 )
 
+var ErrHashAlgorithmMismatch = errors.New("hash algorithm mismatch")
+
+// ResponseHashAlgorithm returns the hash algorithm of the digests in hdr, which must be
+// the algorithm of the alh held in state, if any.
+func ResponseHashAlgorithm(state *ImmutableState, hdr *TxHeader) (digest.Algorithm, error) {
+	alg, err := digest.ForSize(len(hdr.GetEH()))
+	if err != nil {
+		return 0, err
+	}
+
+	if n := len(state.GetTxHash()); n > 0 && n != alg.Size() {
+		return 0, fmt.Errorf("%w: state of database '%s' has a %d-byte alh, the response uses %s",
+			ErrHashAlgorithmMismatch, state.GetDb(), n, alg)
+	}
+
+	return alg, nil
+}
+
 func (state *ImmutableState) ToBytes() []byte {
-	b := make([]byte, 4+len(state.Db)+8+sha256.Size)
+	// never below sha256.Size, so sha256 states keep the exact bytes they were signed over
+	b := make([]byte, 4+len(state.Db)+8+max(len(state.TxHash), sha256.Size))
 	i := 0
 
 	binary.BigEndian.PutUint32(b[i:], uint32(len(state.Db)))
