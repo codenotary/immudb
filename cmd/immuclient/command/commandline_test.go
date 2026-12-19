@@ -52,7 +52,7 @@ func TestCommandline_ConfigChain(t *testing.T) {
 }
 
 func TestCommandline_ConfigChainTokenFile(t *testing.T) {
-	t.Cleanup(func() { viper.Set("tokenfile", "") })
+	defer viper.Reset()
 
 	for _, tc := range []struct {
 		tokenFile string
@@ -73,6 +73,20 @@ func TestCommandline_ConfigChainTokenFile(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, tc.expected, c.options.GetImmudbClientOptions().TokenFileName)
 	}
+}
+
+func TestCommandline_ConfigChainSampleConfig(t *testing.T) {
+	defer viper.Reset()
+
+	cmd := &cobra.Command{}
+	c := commandline{
+		config: helper.Config{Name: "immuclient"},
+	}
+	cmd.Flags().StringVar(&c.config.CfgFn, "config", "", "config file")
+	assert.NoError(t, cmd.Flags().Set("config", "../../../configs/immuclient.toml"))
+	err := c.ConfigChain(nil)(cmd, []string{})
+	assert.NoError(t, err)
+	assert.Equal(t, "token", c.options.GetImmudbClientOptions().TokenFileName)
 }
 
 func TestCommandline_ConfigChainErr(t *testing.T) {
