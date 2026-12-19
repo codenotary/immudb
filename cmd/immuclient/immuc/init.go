@@ -91,7 +91,11 @@ func (i *immuc) Connect(args []string) (err error) {
 	if i.ImmuClient, err = client.NewImmuClient(i.options.immudbClientOptions); err != nil {
 		return err
 	}
-	i.WithFileTokenService(tokenservice.NewFileTokenService())
+	tkns := tokenservice.NewFileTokenService()
+	if tokenFileName := i.options.immudbClientOptions.TokenFileName; tokenFileName != "" {
+		tkns = tkns.WithTokenFileName(tokenFileName)
+	}
+	i.WithFileTokenService(tkns)
 	i.options.immudbClientOptions.Auth = true
 
 	return nil
