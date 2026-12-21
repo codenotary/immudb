@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/codenotary/immudb/embedded/ahtree"
+	"github.com/codenotary/immudb/embedded/appendable/fileutils"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/embedded/tbtree"
 	"github.com/codenotary/immudb/pkg/api/schema"
@@ -239,6 +241,30 @@ func (s *ImmuServer) databaseOptionsFrom(opts *dbOptions) *database.Options {
 		WithRetentionPeriod(time.Millisecond * time.Duration(opts.RetentionPeriod)).
 		WithTruncationFrequency(time.Millisecond * time.Duration(opts.TruncationFrequency)).
 		WithMaxResultSize(s.Options.MaxResultSize)
+}
+
+// createDatabaseDir creates the directory that will hold the store of a database
+// and makes its entry durable.
+//
+// The databases themselves are discovered by listing dbRootPath, so a database
+// whose directory entry is not synced is not reopened after an unexpected
+// shutdown even though every transaction it acknowledged was synced. Syncing
+// dbRootPath here keeps the new database discoverable, matching the durability
+// the synced mode already guarantees for committed transactions.
+func (s *ImmuServer) createDatabaseDir(dbRootPath, dbName string) error {
+	dbDir := filepath.Join(dbRootPath, dbName)
+
+	err := s.OS.MkdirAll(dbDir, store.DefaultFileMode)
+	if err != nil {
+		return fmt.Errorf("could not create directory for database '%s': %w", dbName, err)
+	}
+
+	err = fileutils.SyncDir(dbRootPath)
+	if err != nil {
+		return fmt.Errorf("could not sync root path of database '%s': %w", dbName, err)
+	}
+
+	return nil
 }
 
 func (opts *dbOptions) storeOptions() *store.Options {
