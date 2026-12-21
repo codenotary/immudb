@@ -45,6 +45,8 @@ func startWebServer(ctx context.Context, grpcAddr string, httpAddr string, tlsCo
 	}
 
 	proxyMux := runtime.NewServeMux(
+		// Also turns off X-HTTP-Method-Override, which would let a POST bypass method filtering in a fronting proxy.
+		runtime.WithDisablePathLengthFallback(),
 		runtime.WithIncomingHeaderMatcher(func(key string) (string, bool) {
 			switch strings.ToLower(key) {
 			case "sessionid":
