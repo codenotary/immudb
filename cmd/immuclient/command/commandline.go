@@ -29,7 +29,9 @@ func (cl *commandline) ConfigChain(post func(cmd *cobra.Command, args []string) 
 			return err
 		}
 		cl.options = immuc.OptionsFromEnv()
-		cl.options.GetImmudbClientOptions().WithTokenFileName("token")
+		if cl.options.GetImmudbClientOptions().TokenFileName == "" {
+			cl.options.GetImmudbClientOptions().WithTokenFileName("token")
+		}
 		cl.immucl, err = immuc.Init(cl.options)
 		if err != nil {
 			return err

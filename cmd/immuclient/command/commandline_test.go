@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/codenotary/immudb/cmd/helper"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/spf13/cobra"
@@ -48,6 +49,44 @@ func TestCommandline_ConfigChain(t *testing.T) {
 	cc := c.ConfigChain(f)
 	err := cc(cmd, []string{})
 	assert.NoError(t, err)
+}
+
+func TestCommandline_ConfigChainTokenFile(t *testing.T) {
+	defer viper.Reset()
+
+	for _, tc := range []struct {
+		tokenFile string
+		expected  string
+	}{
+		{"", "token"},
+		{"mytoken", "mytoken"},
+		{"/tmp/mytoken", "/tmp/mytoken"},
+	} {
+		viper.Set("tokenfile", tc.tokenFile)
+
+		cmd := &cobra.Command{}
+		c := commandline{
+			config: helper.Config{Name: "test"},
+		}
+		cmd.Flags().StringVar(&c.config.CfgFn, "config", "", "config file")
+		err := c.ConfigChain(nil)(cmd, []string{})
+		assert.NoError(t, err)
+		assert.Equal(t, tc.expected, c.options.GetImmudbClientOptions().TokenFileName)
+	}
+}
+
+func TestCommandline_ConfigChainSampleConfig(t *testing.T) {
+	defer viper.Reset()
+
+	cmd := &cobra.Command{}
+	c := commandline{
+		config: helper.Config{Name: "immuclient"},
+	}
+	cmd.Flags().StringVar(&c.config.CfgFn, "config", "", "config file")
+	assert.NoError(t, cmd.Flags().Set("config", "../../../configs/immuclient.toml"))
+	err := c.ConfigChain(nil)(cmd, []string{})
+	assert.NoError(t, err)
+	assert.Equal(t, "token", c.options.GetImmudbClientOptions().TokenFileName)
 }
 
 func TestCommandline_ConfigChainErr(t *testing.T) {

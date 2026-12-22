@@ -17,10 +17,14 @@ limitations under the License.
 package immuc_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	. "github.com/codenotary/immudb/cmd/immuclient/immuc"
 	test "github.com/codenotary/immudb/cmd/immuclient/immuclienttest"
+	"github.com/codenotary/immudb/pkg/client"
 	"github.com/codenotary/immudb/pkg/client/tokenservice"
 	"github.com/codenotary/immudb/pkg/server"
 	"github.com/codenotary/immudb/pkg/server/servertest"
@@ -82,6 +86,58 @@ func TestLogout(t *testing.T) {
 
 	_, err = imc.Logout([]string{""})
 	require.NoError(t, err)
+}
+
+func TestTokenFileName(t *testing.T) {
+	options := server.DefaultOptions().WithDir(t.TempDir())
+	bs := servertest.NewBufconnServer(options)
+
+	bs.Start()
+	defer bs.Stop()
+
+	dialOptions := []grpc.DialOption{
+		grpc.WithContextDialer(bs.Dialer), grpc.WithTransportCredentials(insecure.NewCredentials()),
+	}
+
+	// get a valid token without touching any token file
+	cli, err := client.NewImmuClient(client.DefaultOptions().WithDialOptions(dialOptions).WithDir(t.TempDir()))
+	require.NoError(t, err)
+	cli.WithTokenService(tokenservice.NewInmemoryTokenService())
+	resp, err := cli.Login(context.Background(), []byte("immudb"), []byte("immudb"))
+	require.NoError(t, err)
+
+	tokenFile := filepath.Join(t.TempDir(), "tok")
+	require.NoError(t, os.WriteFile(tokenFile, tokenservice.BuildToken("defaultdb", resp.Token), 0600))
+
+	opts := OptionsFromEnv()
+	opts.GetImmudbClientOptions().
+		WithDialOptions(dialOptions).
+		WithPasswordReader(&test.PasswordReader{
+			Pass: []string{"immudb"},
+		}).
+		WithTokenFileName(tokenFile).
+		WithDir(t.TempDir())
+
+	imc, err := Init(opts)
+	require.NoError(t, err)
+	err = imc.Connect([]string{""})
+	require.NoError(t, err)
+
+	// the token in the configured file is used
+	_, err = imc.Execute(func(immuClient client.ImmuClient) (interface{}, error) {
+		return immuClient.CurrentState(context.Background())
+	})
+	require.NoError(t, err)
+
+	// logout deletes the configured file
+	_, err = imc.Logout([]string{""})
+	require.NoError(t, err)
+	require.NoFileExists(t, tokenFile)
+
+	// login writes the configured file
+	_, err = imc.Login([]string{"immudb"})
+	require.NoError(t, err)
+	require.FileExists(t, tokenFile)
 }
 
 func TestUserList(t *testing.T) {
