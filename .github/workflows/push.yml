@@ -209,6 +209,31 @@ jobs:
             name: immudb-binaries
             path: dist
 
+  release-assets:
+    name: Attach binaries to the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - binaries
+      - binaries-quick-test
+      - stress-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: immudb-binaries
+          path: dist
+      - name: Upload binaries
+        run: |
+          rm -f dist/*-fips
+          gh release view "$TAG" >/dev/null || gh release create "$TAG" --verify-tag --draft --title "$TAG"
+          gh release upload "$TAG" dist/* --clobber
+
   images:
       name: Build and notarize Docker Images
       needs:
