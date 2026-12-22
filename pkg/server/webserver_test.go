@@ -27,11 +27,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/codenotary/immudb/pkg/auth"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func freePort(t *testing.T) int {
@@ -159,4 +163,43 @@ func TestLocalOnlyWithoutAuth(t *testing.T) {
 
 	auth.AuthEnabled, auth.DevMode = false, true
 	require.Equal(t, http.StatusOK, status("10.0.0.5:4321"))
+}
+
+func TestWebServerIgnoresMethodOverride(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	called := make(chan string, 1)
+	grpcServer := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		method, _ := grpc.MethodFromServerStream(stream)
+		called <- method
+		return status.Error(codes.Unauthenticated, "stub")
+	}))
+	go grpcServer.Serve(lis)
+	defer grpcServer.Stop()
+
+	options := DefaultOptions().WithDir(t.TempDir())
+	server := DefaultServer().WithOptions(options).(*ImmuServer)
+
+	webServer, conn, err := startWebServer(
+		context.Background(),
+		lis.Addr().String(),
+		"127.0.0.1:0",
+		nil,
+		server,
+		&mockLogger{})
+	require.NoError(t, err)
+	defer conn.Close()
+	defer webServer.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/collection/foo", strings.NewReader("{}"))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-HTTP-Method-Override", http.MethodDelete)
+
+	rec := httptest.NewRecorder()
+	webServer.Handler.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, "/immudb.model.DocumentService/CreateCollection", <-called)
 }
