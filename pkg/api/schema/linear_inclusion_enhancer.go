@@ -18,8 +18,8 @@ package schema
 
 import (
 	"context"
-	"crypto/sha256"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/store"
 )
 
@@ -61,7 +61,7 @@ func FillMissingLinearAdvanceProof(
 	}
 
 	lAdvProof := &store.LinearAdvanceProof{
-		InclusionProofs: make([][][sha256.Size]byte, endTxID-startTxID-1),
+		InclusionProofs: make([][]digest.Digest, endTxID-startTxID-1),
 	}
 
 	// Fill in inclusion proofs for subsequent transactions
@@ -75,7 +75,10 @@ func FillMissingLinearAdvanceProof(
 		if err != nil {
 			return err
 		}
-		lAdvProof.InclusionProofs[txID-startTxID-1] = DigestsFromProto(partialProof.DualProof.InclusionProof)
+		lAdvProof.InclusionProofs[txID-startTxID-1], err = DigestsFromProto(partialProof.DualProof.InclusionProof)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Get the linear proof for the whole chain
@@ -91,7 +94,10 @@ func FillMissingLinearAdvanceProof(
 		// response from the server.
 		return err
 	}
-	lAdvProof.LinearProofTerms = DigestsFromProto(partialProof.DualProof.LinearProof.Terms)
+	lAdvProof.LinearProofTerms, err = DigestsFromProto(partialProof.DualProof.LinearProof.Terms)
+	if err != nil {
+		return err
+	}
 
 	proof.LinearAdvanceProof = lAdvProof
 	return nil

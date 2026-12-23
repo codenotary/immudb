@@ -36,13 +36,16 @@ func (s *ImmuServer) VerifiableSQLGet(ctx context.Context, req *schema.Verifiabl
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(ventry.VerifiableTx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(ventry.VerifiableTx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)

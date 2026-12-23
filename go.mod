@@ -1,6 +1,6 @@
 module github.com/codenotary/immudb
 
-go 1.25.0
+go 1.27
 
 require (
 	github.com/auxten/postgresql-parser v1.0.1

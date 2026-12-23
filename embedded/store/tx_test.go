@@ -23,6 +23,7 @@ import (
 
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/mocked"
+	"github.com/codenotary/immudb/embedded/digest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,7 @@ func TestReadTxFromCorruptedData(t *testing.T) {
 	r := appendable.NewReaderFrom(a, 0, 1)
 	require.NotNil(t, r)
 
-	tx := NewTx(1, 32)
+	tx := NewTx(1, 32, digest.SHA256)
 
 	// Should fail while reading TxID
 	a.ReadAtFn = func(bs []byte, off int64) (int, error) {
@@ -106,11 +107,11 @@ func TestTxHeaderBytes(t *testing.T) {
 		ID:       0x01,
 		Ts:       0x02,
 		BlTxID:   0x03,
-		BlRoot:   [sha256.Size]byte{0x04},
-		PrevAlh:  [sha256.Size]byte{0x05},
+		BlRoot:   digestOf([]byte{0x04}),
+		PrevAlh:  digestOf([]byte{0x05}),
 		Metadata: nil,
 		NEntries: 0x07,
-		Eh:       [sha256.Size]byte{0x08},
+		Eh:       digestOf([]byte{0x08}),
 	}
 
 	t.Run("encoding of hdr version 0", func(t *testing.T) {
@@ -175,12 +176,12 @@ func TestEntryMetadataWithVersions(t *testing.T) {
 			[]byte("key"),
 			nil,
 			0,
-			[sha256.Size]byte{},
+			digest.Digest{},
 			0,
 		),
 	}
 
-	tx := NewTxWithEntries(&TxHeader{NEntries: len(entries)}, entries)
+	tx := NewTxWithEntries(&TxHeader{NEntries: len(entries)}, entries, digest.SHA256)
 
 	t.Run("calculating TX hash tree for entries without metadata must succeed", func(t *testing.T) {
 		tx.header.Version = 0
@@ -218,4 +219,10 @@ func TestEntryMetadataWithVersions(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+}
+
+func digestOf(b []byte) digest.Digest {
+	var a [32]byte
+	copy(a[:], b)
+	return digest.SHA256.Load(a[:])
 }

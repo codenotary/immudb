@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/pkg/database"
 	"github.com/codenotary/immudb/pkg/replication"
@@ -87,6 +88,7 @@ type Options struct {
 	AuditLog                    bool
 	AuditLogEvents              string
 	MaxKeyLen                   int
+	HashAlgorithm               digest.Algorithm
 }
 
 type RemoteStorageOptions struct {
@@ -584,6 +586,12 @@ func (o *Options) WithAuditLog(enabled bool) *Options {
 
 func (o *Options) WithAuditLogEvents(events string) *Options {
 	o.AuditLogEvents = events
+	return o
+}
+
+// WithHashAlgorithm sets the hash algorithm of newly created databases, systemdb and defaultdb included.
+func (o *Options) WithHashAlgorithm(alg digest.Algorithm) *Options {
+	o.HashAlgorithm = alg
 	return o
 }
 

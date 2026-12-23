@@ -19,12 +19,12 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"io"
 
 	"github.com/codenotary/immudb/pkg/client/errors"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/api/schema"
@@ -163,18 +163,29 @@ func (c *immuClient) VerifyRow(ctx context.Context, row *schema.Row, table strin
 		return ErrIllegalArguments
 	}
 
-	entrySpecDigest, err := store.EntrySpecDigestFor(int(vEntry.VerifiableTx.Tx.Header.Version))
+	alg, err := schema.ResponseHashAlgorithm(state, vEntry.VerifiableTx.Tx.Header)
 	if err != nil {
 		return err
 	}
 
-	inclusionProof := schema.InclusionProofFromProto(vEntry.InclusionProof)
-	dualProof := schema.DualProofFromProto(vEntry.VerifiableTx.DualProof)
+	entrySpecDigest, err := store.EntrySpecDigestFor(int(vEntry.VerifiableTx.Tx.Header.Version), alg)
+	if err != nil {
+		return err
+	}
 
-	var eh [sha256.Size]byte
+	inclusionProof, err := schema.InclusionProofFromProto(vEntry.InclusionProof)
+	if err != nil {
+		return err
+	}
+	dualProof, err := schema.DualProofFromProto(vEntry.VerifiableTx.DualProof)
+	if err != nil {
+		return err
+	}
+
+	var eh digest.Digest
 
 	var sourceID, targetID uint64
-	var sourceAlh, targetAlh [sha256.Size]byte
+	var sourceAlh, targetAlh digest.Digest
 
 	vTx := vEntry.SqlEntry.Tx
 
@@ -228,19 +239,31 @@ func (c *immuClient) VerifyRow(ctx context.Context, row *schema.Row, table strin
 	e := &store.EntrySpec{Key: pkKey, Value: vEntry.SqlEntry.Value}
 
 	if state.TxId <= vTx {
-		eh = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader.EH)
+		eh, err = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader.EH)
+		if err != nil {
+			return err
+		}
 
 		sourceID = state.TxId
-		sourceAlh = schema.DigestFromProto(state.TxHash)
+		sourceAlh, err = stateAlh(state)
+		if err != nil {
+			return err
+		}
 		targetID = vTx
 		targetAlh = dualProof.TargetTxHeader.Alh()
 	} else {
-		eh = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.SourceTxHeader.EH)
+		eh, err = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.SourceTxHeader.EH)
+		if err != nil {
+			return err
+		}
 
 		sourceID = vTx
 		sourceAlh = dualProof.SourceTxHeader.Alh()
 		targetID = state.TxId
-		targetAlh = schema.DigestFromProto(state.TxHash)
+		targetAlh, err = stateAlh(state)
+		if err != nil {
+			return err
+		}
 	}
 
 	verifies := store.VerifyInclusion(
@@ -268,7 +291,7 @@ func (c *immuClient) VerifyRow(ctx context.Context, row *schema.Row, table strin
 	newState := &schema.ImmutableState{
 		Db:        c.currentDatabase(),
 		TxId:      targetID,
-		TxHash:    targetAlh[:],
+		TxHash:    targetAlh.Bytes(),
 		Signature: vEntry.VerifiableTx.Signature,
 	}
 

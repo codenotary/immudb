@@ -17,8 +17,10 @@ limitations under the License.
 package signer
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -39,12 +41,16 @@ type signer struct {
 	privateKey *ecdsa.PrivateKey
 }
 
+type mldsaSigner struct {
+	privateKey *mldsa.PrivateKey
+}
+
 type ecdsaSignature struct {
 	R *big.Int
 	S *big.Int
 }
 
-// NewSigner returns a signer object. It requires a private key file path. To generate a valid key use openssl tool. Ex: openssl ecparam -name prime256v1 -genkey -noout -out ec.key
+// NewSigner returns a signer object. It requires a private key file path: an ECDSA key (SEC1 or PKCS#8) or an ML-DSA key (PKCS#8). Ex: openssl ecparam -name prime256v1 -genkey -noout -out ec.key
 func NewSigner(privateKeyPath string) (Signer, error) {
 	privateKeyBytes, err := ioutil.ReadFile(privateKeyPath)
 	if err != nil {
@@ -54,11 +60,25 @@ func NewSigner(privateKeyPath string) (Signer, error) {
 	if privateKeyBlock == nil {
 		return nil, errors.New("no ecdsa key found in provided signing key file")
 	}
-	privateKey, err := x509.ParseECPrivateKey(privateKeyBlock.Bytes)
+	if privateKeyBlock.Type != "PRIVATE KEY" {
+		privateKey, err := x509.ParseECPrivateKey(privateKeyBlock.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return signer{rand: rand.Reader, privateKey: privateKey}, nil
+	}
+	privateKey, err := x509.ParsePKCS8PrivateKey(privateKeyBlock.Bytes)
 	if err != nil {
 		return nil, err
 	}
-	return signer{rand: rand.Reader, privateKey: privateKey}, nil
+	switch k := privateKey.(type) {
+	case *ecdsa.PrivateKey:
+		return signer{rand: rand.Reader, privateKey: k}, nil
+	case *mldsa.PrivateKey:
+		return mldsaSigner{privateKey: k}, nil
+	default:
+		return nil, fmt.Errorf("unsupported signing key type %T: only ECDSA and ML-DSA keys are accepted", privateKey)
+	}
 }
 
 // NewSignerFromPKey returns a signer from a io.Reader and a *ecdsa.PrivateKey.
@@ -81,7 +101,25 @@ func (sig signer) Sign(payload []byte) ([]byte, []byte, error) {
 	return m, p, nil
 }
 
-func UnmarshalKey(publicKey []byte) (*ecdsa.PublicKey, error) {
+func (sig mldsaSigner) Sign(payload []byte) ([]byte, []byte, error) {
+	m, err := sig.privateKey.Sign(nil, payload, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, sig.privateKey.PublicKey().Bytes(), nil
+}
+
+// UnmarshalKey decodes a P-256 uncompressed point or an ML-DSA-44/65/87 public key, told apart by length.
+func UnmarshalKey(publicKey []byte) (crypto.PublicKey, error) {
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		if len(publicKey) == params.PublicKeySize() {
+			pk, err := mldsa.NewPublicKey(params, publicKey)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+			}
+			return pk, nil
+		}
+	}
 	x, y := elliptic.Unmarshal(elliptic.P256(), publicKey)
 	if x == nil {
 		return nil, ErrInvalidPublicKey
@@ -90,7 +128,21 @@ func UnmarshalKey(publicKey []byte) (*ecdsa.PublicKey, error) {
 }
 
 // verify verifies a signed payload
-func Verify(payload []byte, signature []byte, publicKey *ecdsa.PublicKey) error {
+func Verify(payload []byte, signature []byte, publicKey crypto.PublicKey) error {
+	switch pk := publicKey.(type) {
+	case *ecdsa.PublicKey:
+		return verifyECDSA(payload, signature, pk)
+	case *mldsa.PublicKey:
+		if err := mldsa.Verify(pk, payload, signature, nil); err != nil {
+			return fmt.Errorf("%w: %v", ErrKeyCannotBeVerified, err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported public key type %T", ErrKeyCannotBeVerified, publicKey)
+	}
+}
+
+func verifyECDSA(payload []byte, signature []byte, publicKey *ecdsa.PublicKey) error {
 	hash := sha256.Sum256(payload)
 	es := ecdsaSignature{}
 	if _, err := asn1.Unmarshal(signature, &es); err != nil {
@@ -102,7 +154,7 @@ func Verify(payload []byte, signature []byte, publicKey *ecdsa.PublicKey) error 
 	return nil
 }
 
-func ParsePublicKeyFile(filePath string) (*ecdsa.PublicKey, error) {
+func ParsePublicKeyFile(filePath string) (crypto.PublicKey, error) {
 	publicKeyBytes, err := ioutil.ReadFile(filePath)
 	if err != nil {
 		return nil, err
@@ -115,5 +167,10 @@ func ParsePublicKeyFile(filePath string) (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cert.(*ecdsa.PublicKey), nil
+	switch cert.(type) {
+	case *ecdsa.PublicKey, *mldsa.PublicKey:
+		return cert, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported public key type %T", ErrInvalidPublicKey, cert)
+	}
 }
