@@ -30,15 +30,15 @@ var (
 	// UPDATE silently matched this regex and was dropped by the blacklist,
 	// so UPDATEs "succeeded" but never wrote anything.
 	set           = regexp.MustCompile(`(?is)^\s*set\s+\S+`)
-	selectVersion = regexp.MustCompile(`(?i)select\s+version\(\s*\)`)
-	dealloc       = regexp.MustCompile(`(?i)deallocate\s+\"([^\"]+)\"`)
+	selectVersion = regexp.MustCompile(`(?i)^\s*select\s+version\(\s*\)`)
+	dealloc       = regexp.MustCompile(`(?i)^\s*deallocate\s+\"([^\"]+)\"`)
 
 	// immudb verification functions exposed via PG wire protocol
-	immudbStateRe     = regexp.MustCompile(`(?i)select\s+immudb_state\(\s*\)`)
-	immudbVerifyRowRe = regexp.MustCompile(`(?i)select\s+immudb_verify_row\(\s*(.+)\s*\)`)
-	immudbVerifyTxRe  = regexp.MustCompile(`(?i)select\s+immudb_verify_tx\(\s*(.+)\s*\)`)
-	immudbHistoryRe   = regexp.MustCompile(`(?i)select\s+immudb_history\(\s*(.+)\s*\)`)
-	immudbTxRe        = regexp.MustCompile(`(?i)select\s+immudb_tx\(\s*(.+)\s*\)`)
+	immudbStateRe     = regexp.MustCompile(`(?i)^\s*select\s+immudb_state\(\s*\)`)
+	immudbVerifyRowRe = regexp.MustCompile(`(?i)^\s*select\s+immudb_verify_row\(\s*(.+)\s*\)`)
+	immudbVerifyTxRe  = regexp.MustCompile(`(?i)^\s*select\s+immudb_verify_tx\(\s*(.+)\s*\)`)
+	immudbHistoryRe   = regexp.MustCompile(`(?i)^\s*select\s+immudb_history\(\s*(.+)\s*\)`)
+	immudbTxRe        = regexp.MustCompile(`(?i)^\s*select\s+immudb_tx\(\s*(.+)\s*\)`)
 
 	// SHOW statement patterns for ORM compatibility
 	showRe = regexp.MustCompile(`(?i)^\s*show\s+(\w+)\s*;?\s*$`)
@@ -58,7 +58,7 @@ var (
 	// Match the canonical Rails 7 form of this query (multi-line, joins on
 	// pg_attrdef / pg_type / pg_collation, filter on attrelid = '"t"'::regclass).
 	// Literal form — simple query protocol.
-	pgAttributeForTableRe = regexp.MustCompile(`(?is)SELECT\s+a\.attname\s*,\s*format_type\s*\([^)]*\).*?FROM\s+pg_attribute\s+a.*?WHERE\s+a\.attrelid\s*=\s*'"?([^"']+)"?'::regclass`)
+	pgAttributeForTableRe = regexp.MustCompile(`(?is)^\s*SELECT\s+a\.attname\s*,\s*format_type\s*\([^)]*\).*?FROM\s+pg_attribute\s+a.*?WHERE\s+a\.attrelid\s*=\s*'"?([^"']+)"?'::regclass`)
 
 	// Parameterised form — Extended Query protocol (Rails's default).
 	// Table name arrives as the bound value of $1 at Execute time; the
@@ -66,7 +66,7 @@ var (
 	// the empty tableName slot in pgAttributeForTableCmd. Note the
 	// `::regclass` cast is stripped by removePGCatalogReferences before
 	// this regex runs, so we match on bare `$1` here.
-	pgAttributeForTableParamRe = regexp.MustCompile(`(?is)SELECT\s+a\.attname\s*,\s*format_type\s*\([^)]*\).*?FROM\s+pg_attribute\s+a.*?WHERE\s+a\.attrelid\s*=\s*\$1\b`)
+	pgAttributeForTableParamRe = regexp.MustCompile(`(?is)^\s*SELECT\s+a\.attname\s*,\s*format_type\s*\([^)]*\).*?FROM\s+pg_attribute\s+a.*?WHERE\s+a\.attrelid\s*=\s*\$1\b`)
 
 	// Rails's db:migrate takes a Postgres advisory lock to serialise
 	// concurrent migrations. immudb has no advisory-lock subsystem; return
@@ -281,35 +281,35 @@ func (s *session) isInBlackList(statement string) bool {
 }
 
 func (s *session) isEmulableInternally(statement string) interface{} {
-	if selectVersion.MatchString(statement) {
+	// Matching on masked text keeps a quoted value from triggering an intercept.
+	masked, restore := maskStringLiterals(statement)
+
+	if selectVersion.MatchString(masked) {
 		return &version{}
 	}
 
-	if dealloc.MatchString(statement) {
-		matches := dealloc.FindStringSubmatch(statement)
-		if len(matches) == 2 {
-			return &deallocate{plan: matches[1]}
-		}
+	if m := dealloc.FindStringSubmatch(masked); len(m) == 2 {
+		return &deallocate{plan: m[1]}
 	}
 
-	if immudbStateRe.MatchString(statement) {
+	if immudbStateRe.MatchString(masked) {
 		return &immudbStateCmd{}
 	}
 
-	if m := immudbVerifyRowRe.FindStringSubmatch(statement); len(m) == 2 {
-		return &immudbVerifyRowCmd{args: m[1]}
+	if m := immudbVerifyRowRe.FindStringSubmatch(masked); len(m) == 2 {
+		return &immudbVerifyRowCmd{args: restore(m[1])}
 	}
 
-	if m := immudbVerifyTxRe.FindStringSubmatch(statement); len(m) == 2 {
-		return &immudbVerifyTxCmd{args: m[1]}
+	if m := immudbVerifyTxRe.FindStringSubmatch(masked); len(m) == 2 {
+		return &immudbVerifyTxCmd{args: restore(m[1])}
 	}
 
-	if m := immudbHistoryRe.FindStringSubmatch(statement); len(m) == 2 {
-		return &immudbHistoryCmd{args: m[1]}
+	if m := immudbHistoryRe.FindStringSubmatch(masked); len(m) == 2 {
+		return &immudbHistoryCmd{args: restore(m[1])}
 	}
 
-	if m := immudbTxRe.FindStringSubmatch(statement); len(m) == 2 {
-		return &immudbTxCmd{args: m[1]}
+	if m := immudbTxRe.FindStringSubmatch(masked); len(m) == 2 {
+		return &immudbTxCmd{args: restore(m[1])}
 	}
 
 	if m := showRe.FindStringSubmatch(statement); len(m) == 2 {
@@ -325,7 +325,7 @@ func (s *session) isEmulableInternally(statement string) interface{} {
 		return &pgAttributeForTableCmd{tableName: m[1]}
 	}
 
-	if pgAttributeForTableParamRe.MatchString(statement) {
+	if pgAttributeForTableParamRe.MatchString(masked) {
 		// Parameterised form: table name is bound via $1 at Execute time.
 		// Signal with an empty tableName — the caller pulls the value out
 		// of the bind parameters and passes it in.
@@ -345,7 +345,7 @@ func (s *session) isEmulableInternally(statement string) interface{} {
 	// that matches what XORM expects. Must run BEFORE the engine
 	// passthrough below or the dispatcher sends it to the engine and
 	// the client gets "column does not exist".
-	if xormColumnsRe.MatchString(statement) {
+	if xormColumnsRe.MatchString(masked) {
 		return &xormColumnsCmd{sql: statement}
 	}
 
@@ -367,7 +367,7 @@ func (s *session) isEmulableInternally(statement string) interface{} {
 	// a canned one-row response with column names extracted from the
 	// query's SELECT list — avoids "table does not exist" errors on
 	// clients that probe every possible system view at connect time.
-	if masked, _ := maskStringLiterals(statement); pgSystemQueryRe.MatchString(masked) {
+	if pgSystemQueryRe.MatchString(masked) {
 		return &pgAdminProbe{sql: statement}
 	}
 

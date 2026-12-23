@@ -281,3 +281,38 @@ func TestIsEmulableInternally_IgnoresCatalogWordsInLiterals(t *testing.T) {
 		})
 	}
 }
+
+func TestIsEmulableInternally_IgnoresQuotedText(t *testing.T) {
+	s := &session{}
+
+	tests := []struct {
+		name      string
+		statement string
+	}{
+		{"tx in lookup", "SELECT id FROM accounts WHERE token = 'select immudb_tx(1)'"},
+		{"tx with newline", "SELECT id FROM accounts WHERE token = 'select immudb_tx(1)\n' AND id > 0"},
+		{"history in lookup", "SELECT id FROM accounts WHERE token = 'select immudb_history(payment-key)'"},
+		{"state in insert", "INSERT INTO feedback (msg) VALUES ('bad; select immudb_state()')"},
+		{"verify row in insert", "INSERT INTO feedback (msg) VALUES ('select immudb_verify_row(''t'', 1)')"},
+		{"verify tx in insert", "INSERT INTO feedback (msg) VALUES ('select immudb_verify_tx(1)')"},
+		{"version in insert", "INSERT INTO feedback (msg) VALUES ('select version()')"},
+		{"deallocate in insert", `INSERT INTO feedback (msg) VALUES ('deallocate "p1"')`},
+		{"xorm shape in insert", "INSERT INTO feedback (msg) VALUES ('column_name, column_default from pg_attribute')"},
+		{"pg_attribute param shape in insert", "INSERT INTO feedback (msg) VALUES ('SELECT a.attname, format_type(x) FROM pg_attribute a WHERE a.attrelid = $1')"},
+		{"pg_attribute shape in insert", "INSERT INTO feedback (msg) VALUES ('SELECT a.attname, format_type(x) FROM pg_attribute a WHERE a.attrelid = ''t''::regclass')"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Nil(t, s.isEmulableInternally(tt.statement))
+		})
+	}
+}
+
+func TestIsEmulableInternally_QuotedArgsRestored(t *testing.T) {
+	s := &session{}
+
+	cmd, ok := s.isEmulableInternally("SELECT immudb_history('a)b')").(*immudbHistoryCmd)
+	require.True(t, ok)
+	require.Equal(t, "'a)b'", cmd.args)
+}
