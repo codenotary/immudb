@@ -32,6 +32,7 @@ type transaction struct {
 	sqlTx         *sql.SQLTx
 	db            database.DB
 	sessionID     string
+	readers       map[*lockedReader]struct{}
 }
 
 type Transaction interface {
@@ -62,6 +63,7 @@ func NewTransaction(ctx context.Context, opts *sql.TxOptions, db database.DB, se
 		transactionID: transactionID,
 		db:            db,
 		sessionID:     sessionID,
+		readers:       make(map[*lockedReader]struct{}),
 	}, nil
 }
 
@@ -87,6 +89,8 @@ func (tx *transaction) Rollback() error {
 		return sql.ErrNoOngoingTx
 	}
 
+	tx.closeReaders()
+
 	return tx.sqlTx.Cancel()
 }
 
@@ -97,6 +101,8 @@ func (tx *transaction) Commit(ctx context.Context) ([]*sql.SQLTx, error) {
 	if tx.sqlTx == nil || tx.sqlTx.Closed() {
 		return nil, sql.ErrNoOngoingTx
 	}
+
+	tx.closeReaders()
 
 	_, cTxs, err := tx.db.SQLExec(ctx, tx.sqlTx, &schema.SQLExecRequest{Sql: "COMMIT;"})
 	if err != nil {
@@ -121,6 +127,9 @@ func (tx *transaction) SQLExec(ctx context.Context, request *schema.SQLExecReque
 		return sql.ErrNoOngoingTx
 	}
 
+	// a statement may end the transaction, which fails while readers hold its snapshots
+	tx.closeReaders()
+
 	ntx, _, err := tx.db.SQLExec(ctx, tx.sqlTx, request)
 
 	// A statement rejected before the engine executes it - a parse error, for
@@ -144,7 +153,63 @@ func (tx *transaction) SQLQuery(ctx context.Context, request *schema.SQLQueryReq
 		return nil, sql.ErrNoOngoingTx
 	}
 
-	return tx.db.SQLQuery(ctx, tx.sqlTx, request)
+	reader, err := tx.db.SQLQuery(ctx, tx.sqlTx, request)
+	if err != nil {
+		return nil, err
+	}
+
+	r := &lockedReader{RowReader: reader, tx: tx}
+	tx.readers[r] = struct{}{}
+	return r, nil
+}
+
+// closeReaders must be called with tx.mutex held.
+func (tx *transaction) closeReaders() {
+	for r := range tx.readers {
+		r.closeLocked()
+	}
+}
+
+// lockedReader holds the transaction lock for each call, so queries streamed
+// from one transaction never use its SQLTx at the same time; rows are sent
+// between calls, without the lock.
+type lockedReader struct {
+	sql.RowReader
+	tx     *transaction
+	closed bool
+}
+
+func (r *lockedReader) Read(ctx context.Context) (*sql.Row, error) {
+	r.tx.mutex.Lock()
+	defer r.tx.mutex.Unlock()
+	if r.closed {
+		return nil, sql.ErrAlreadyClosed
+	}
+	return r.RowReader.Read(ctx)
+}
+
+func (r *lockedReader) Columns(ctx context.Context) ([]sql.ColDescriptor, error) {
+	r.tx.mutex.Lock()
+	defer r.tx.mutex.Unlock()
+	if r.closed {
+		return nil, sql.ErrAlreadyClosed
+	}
+	return r.RowReader.Columns(ctx)
+}
+
+func (r *lockedReader) Close() error {
+	r.tx.mutex.Lock()
+	defer r.tx.mutex.Unlock()
+	return r.closeLocked()
+}
+
+func (r *lockedReader) closeLocked() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	delete(r.tx.readers, r)
+	return r.RowReader.Close()
 }
 
 func (tx *transaction) Database() database.DB {

@@ -18,7 +18,10 @@ package transactions
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/codenotary/immudb/embedded/logger"
@@ -119,5 +122,97 @@ func TestSQLExecPreExecutionErrorDoesNotLeakSnapshots(t *testing.T) {
 		require.Error(t, tx.SQLExec(context.Background(), &schema.SQLExecRequest{Sql: "THIS IS NOT SQL"}))
 
 		_ = tx.Rollback()
+	}
+}
+
+func TestParallelCTEQueriesInOneTx(t *testing.T) {
+	db, err := database.NewDB("db1", nil, database.DefaultOptions().WithDBRootPath(t.TempDir()), logger.NewSimpleLogger("logger", os.Stdout))
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	_, _, err = db.SQLExec(ctx, nil, &schema.SQLExecRequest{Sql: "CREATE TABLE t (id INTEGER, PRIMARY KEY id); UPSERT INTO t (id) VALUES (1), (2), (3)"})
+	require.NoError(t, err)
+
+	tx, err := NewTransaction(ctx, sql.DefaultTxOptions(), db, "session1")
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				reader, err := tx.SQLQuery(ctx, &schema.SQLQueryRequest{Sql: "WITH c AS (SELECT id FROM t) SELECT id FROM c"})
+				if err != nil {
+					errs <- err
+					return
+				}
+				n := 0
+				for ; ; n++ {
+					if _, err = reader.Read(ctx); err != nil {
+						break
+					}
+				}
+				reader.Close()
+				if !errors.Is(err, sql.ErrNoMoreRows) || n != 3 {
+					errs <- fmt.Errorf("read %d rows, err %v", n, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+}
+
+func TestEndingTxWithOpenReaderDoesNotLeakSnapshots(t *testing.T) {
+	const maxActiveSnapshots = 4
+
+	storeOpts := store.DefaultOptions().
+		WithIndexOptions(store.DefaultIndexOptions().WithMaxActiveSnapshots(maxActiveSnapshots))
+
+	ctx := context.Background()
+
+	for _, end := range []struct {
+		name string
+		fn   func(tx *transaction) error
+	}{
+		{"rollback", func(tx *transaction) error { return tx.Rollback() }},
+		{"commit", func(tx *transaction) error { _, err := tx.Commit(ctx); return err }},
+		{"rollback statement", func(tx *transaction) error {
+			return tx.SQLExec(ctx, &schema.SQLExecRequest{Sql: "ROLLBACK"})
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			db, err := database.NewDB("db1", nil,
+				database.DefaultOptions().WithDBRootPath(t.TempDir()).WithStoreOptions(storeOpts),
+				logger.NewSimpleLogger("logger", os.Stdout))
+			require.NoError(t, err)
+
+			_, _, err = db.SQLExec(ctx, nil, &schema.SQLExecRequest{Sql: "CREATE TABLE t (id INTEGER, PRIMARY KEY id); UPSERT INTO t (id) VALUES (1), (2), (3)"})
+			require.NoError(t, err)
+
+			for i := 0; i < maxActiveSnapshots*2; i++ {
+				tx, err := NewTransaction(ctx, sql.DefaultTxOptions(), db, "session1")
+				require.NoErrorf(t, err, "opening a transaction failed on iteration %d: snapshots are leaking", i)
+
+				reader, err := tx.SQLQuery(ctx, &schema.SQLQueryRequest{Sql: "SELECT id FROM t"})
+				require.NoError(t, err)
+				_, err = reader.Read(ctx)
+				require.NoError(t, err)
+
+				require.NoError(t, end.fn(tx))
+				require.True(t, tx.IsClosed())
+
+				_, err = reader.Read(ctx)
+				require.ErrorIs(t, err, sql.ErrAlreadyClosed)
+				require.NoError(t, reader.Close())
+			}
+		})
 	}
 }
