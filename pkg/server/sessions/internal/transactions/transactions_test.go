@@ -255,7 +255,11 @@ func TestRollbackInterruptsRunningRead(t *testing.T) {
 	<-started
 
 	rolledBack := make(chan error, 1)
-	go func() { rolledBack <- tx.Rollback() }()
+	// the session's rollback paths read the IDs first
+	go func() {
+		_, _ = tx.GetID(), tx.GetSessionID()
+		rolledBack <- tx.Rollback()
+	}()
 
 	select {
 	case err := <-rolledBack:

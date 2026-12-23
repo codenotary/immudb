@@ -75,10 +75,8 @@ func NewTransaction(ctx context.Context, opts *sql.TxOptions, db database.DB, se
 	}, nil
 }
 
+// GetID takes no lock: the ID never changes, and rollback paths call it while a query holds the lock.
 func (tx *transaction) GetID() string {
-	tx.mutex.RLock()
-	defer tx.mutex.RUnlock()
-
 	return tx.transactionID
 }
 
@@ -123,9 +121,6 @@ func (tx *transaction) Commit(ctx context.Context) ([]*sql.SQLTx, error) {
 }
 
 func (tx *transaction) GetSessionID() string {
-	tx.mutex.RLock()
-	defer tx.mutex.RUnlock()
-
 	return tx.sessionID
 }
 
