@@ -79,7 +79,7 @@ func (s *ImmuServer) exportTx(req *schema.ExportTxRequest, txsServer schema.Immu
 		binary.BigEndian.PutUint64(bMayCommitUpToTxID[:], mayCommitUpToTxID)
 
 		streamMetadata["may-commit-up-to-txid-bin"] = bMayCommitUpToTxID[:]
-		streamMetadata["may-commit-up-to-alh-bin"] = mayCommitUpToAlh[:]
+		streamMetadata["may-commit-up-to-alh-bin"] = mayCommitUpToAlh.Bytes()
 
 		if setTrailer {
 			// trailer metadata is kept for backward compatibility
@@ -87,7 +87,7 @@ func (s *ImmuServer) exportTx(req *schema.ExportTxRequest, txsServer schema.Immu
 			// otherwise metadata will get accumulated over time
 			md := metadata.Pairs(
 				"may-commit-up-to-txid-bin", string(bMayCommitUpToTxID[:]),
-				"may-commit-up-to-alh-bin", string(mayCommitUpToAlh[:]),
+				"may-commit-up-to-alh-bin", string(mayCommitUpToAlh.Bytes()),
 				"committed-txid-bin", string(bCommittedTxID[:]),
 			)
 			txsServer.SetTrailer(md)

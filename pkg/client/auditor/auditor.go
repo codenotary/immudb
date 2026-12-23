@@ -313,7 +313,12 @@ func (a *defaultAuditor) audit() error {
 			return noErr
 		}
 
-		dualProof := schema.DualProofFromProto(vtx.DualProof)
+		dualProof, err := schema.DualProofFromProto(vtx.DualProof)
+		if err != nil {
+			a.logger.Errorf("error decoding consistency proof for previous state %d: %v", prevState.TxId, err)
+			withError = true
+			return noErr
+		}
 		err = schema.FillMissingLinearAdvanceProof(ctx, dualProof, prevState.TxId, state.TxId, a.serviceClient)
 		if err != nil {
 			a.logger.Errorf("error fetching consistency proof for previous state %d: %v", prevState.TxId, err)
@@ -321,7 +326,9 @@ func (a *defaultAuditor) audit() error {
 			return noErr
 		}
 
-		verified = store.VerifyDualProof(dualProof, prevState.TxId, state.TxId, schema.DigestFromProto(prevState.TxHash), schema.DigestFromProto(state.TxHash))
+		prevAlh, prevErr := schema.DigestFromProto(prevState.TxHash)
+		alh, err := schema.DigestFromProto(state.TxHash)
+		verified = prevErr == nil && err == nil && store.VerifyDualProof(dualProof, prevState.TxId, state.TxId, prevAlh, alh)
 
 		if verified && a.verifyValues {
 			if vErr := a.verifyValuesInRange(ctx, prevState.TxId, state.TxId); vErr != nil {
@@ -384,7 +391,7 @@ func (a *defaultAuditor) audit() error {
 
 // verifyValuesInRange iterates the txs in (fromTx, toTx] and asks the server to
 // return their KV/Z entries with raw values. The server-side code path
-// (db.serializeTx -> store.ReadValue -> readValueAt) computes sha256 over each
+// (db.serializeTx -> store.ReadValue -> readValueAt) hashes each
 // value read from the .val file and compares it with the committed hash; any
 // mismatch surfaces as ErrCorruptedData ("data is corrupted: value length or
 // digest mismatch"). Returns the first such error, or nil if all values verify.
