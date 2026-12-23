@@ -174,6 +174,14 @@ type TBtree struct {
 
 	nLog appendable.Appendable
 	cache *cache.Cache
+
+	// per-path metric handles, resolved once since label lookup is costly on the hot path
+	metricInnerNodeEntries prometheus.Observer
+	metricLeafNodeEntries  prometheus.Observer
+	metricDepth            prometheus.Gauge
+	metricCacheHit         prometheus.Counter
+	metricCacheMiss        prometheus.Counter
+	metricCacheEvict       prometheus.Counter
 	// nmutex serialises cache+nLog state coherence for *structural*
 	// mutations (cache puts + file reads). nodeAt's fast path (cache
 	// hit) takes RLock so concurrent B-tree descents can share the
@@ -599,6 +607,12 @@ func OpenWith(path, tsFile string, nLog, hLog, cLog appendable.Appendable, opts 
 		tsFile:                   tsFile,
 		cache:                    nodeCache,
 		inflight:                 make(map[int64]*nodeLoad),
+		metricInnerNodeEntries:   metricsBtreeInnerNodeEntries.WithLabelValues(path),
+		metricLeafNodeEntries:    metricsBtreeLeafNodeEntries.WithLabelValues(path),
+		metricDepth:              metricsBtreeDepth.WithLabelValues(path),
+		metricCacheHit:           metricsCacheHit.WithLabelValues(path),
+		metricCacheMiss:          metricsCacheMiss.WithLabelValues(path),
+		metricCacheEvict:         metricsCacheEvict.WithLabelValues(path),
 		maxNodeSize:              maxNodeSize,
 		maxKeySize:               maxKeySize,
 		maxValueSize:             maxValueSize,
@@ -789,7 +803,7 @@ func (t *TBtree) cachePut(n node) {
 	size, _ := n.size()
 	r, _, _ := t.cache.PutWeighted(encodeOffset(t.id, n.offset()), n, size)
 	if r != nil {
-		metricsCacheEvict.WithLabelValues(t.path).Inc()
+		t.metricCacheEvict.Inc()
 	}
 }
 
@@ -807,7 +821,7 @@ func (t *TBtree) nodeAt(offset int64, updateCache bool) (node, error) {
 	v, err := t.cache.Get(encOffset)
 	t.nmutex.RUnlock()
 	if err == nil {
-		metricsCacheHit.WithLabelValues(t.path).Inc()
+		t.metricCacheHit.Inc()
 		return v.(node), nil
 	}
 	if err != cache.ErrKeyNotFound {
@@ -831,14 +845,14 @@ func (t *TBtree) nodeAt(offset int64, updateCache bool) (node, error) {
 	t.inflight[encOffset] = p
 	t.inflightMu.Unlock()
 
-	metricsCacheMiss.WithLabelValues(t.path).Inc()
+	t.metricCacheMiss.Inc()
 
 	n, err := t.readNodeAt(offset)
 	if err == nil && updateCache {
 		size, _ := n.size()
 		r, _, _ := t.cache.PutWeighted(encOffset, n, size)
 		if r != nil {
-			metricsCacheEvict.WithLabelValues(t.path).Inc()
+			t.metricCacheEvict.Inc()
 		}
 		// Emit the cache-size gauge on the slow path only (misses are
 		// infrequent vs hits). Prometheus scrapes the gauge value, so
@@ -1106,7 +1120,7 @@ func (t *TBtree) GetWithPrefix(prefix []byte, neq []byte) (key []byte, value []b
 		return nil, nil, 0, 0, err
 	}
 
-	metricsBtreeDepth.WithLabelValues(t.path).Set(float64(len(path) + 1))
+	t.metricDepth.Set(float64(len(path) + 1))
 
 	leafValue := leaf.values[off]
 
@@ -1903,7 +1917,7 @@ func (t *TBtree) bulkInsert(kvts []*KVT) error {
 
 	t.root = nodes[0]
 
-	metricsBtreeDepth.WithLabelValues(t.path).Set(float64(depth))
+	t.metricDepth.Set(float64(depth))
 
 	t.insertionCountSinceFlush += len(immutableKVTs)
 	t.insertionCountSinceSync += len(immutableKVTs)
@@ -2152,7 +2166,7 @@ func (n *innerNode) history(key []byte, offset uint64, descOrder bool, limit int
 }
 
 func (n *innerNode) findLeafNode(seekKey []byte, path path, offset int, neqKey []byte, descOrder bool) (path, *leafNode, int, error) {
-	metricsBtreeInnerNodeEntries.WithLabelValues(n.t.path).Observe(float64(len(n.nodes)))
+	n.t.metricInnerNodeEntries.Observe(float64(len(n.nodes)))
 
 	if descOrder {
 		for i := offset; i < len(n.nodes); i++ {
@@ -2271,7 +2285,7 @@ func (n *innerNode) minKey() []byte {
 
 // indexOf returns the first child at which key is equal or greater than its minKey
 func (n *innerNode) indexOf(key []byte) int {
-	metricsBtreeInnerNodeEntries.WithLabelValues(n.t.path).Observe(float64(len(n.nodes)))
+	n.t.metricInnerNodeEntries.Observe(float64(len(n.nodes)))
 
 	left := 0
 	right := len(n.nodes) - 1
@@ -2307,7 +2321,7 @@ func (n *innerNode) split() ([]node, error) {
 	}
 
 	if size <= n.t.maxNodeSize {
-		metricsBtreeInnerNodeEntries.WithLabelValues(n.t.path).Observe(float64(len(n.nodes)))
+		n.t.metricInnerNodeEntries.Observe(float64(len(n.nodes)))
 		return []node{n}, nil
 	}
 
@@ -2630,7 +2644,7 @@ func (lv *leafValue) history(key []byte, offset uint64, desc bool, limit int, hL
 }
 
 func (l *leafNode) findLeafNode(seekKey []byte, path path, _ int, neqKey []byte, descOrder bool) (path, *leafNode, int, error) {
-	metricsBtreeLeafNodeEntries.WithLabelValues(l.t.path).Observe(float64(len(l.values)))
+	l.t.metricLeafNodeEntries.Observe(float64(len(l.values)))
 	if descOrder {
 		for i := len(l.values); i > 0; i-- {
 			key := l.values[i-1].key
@@ -2661,7 +2675,7 @@ func (l *leafNode) findLeafNode(seekKey []byte, path path, _ int, neqKey []byte,
 }
 
 func (l *leafNode) indexOf(key []byte) (index int, found bool) {
-	metricsBtreeLeafNodeEntries.WithLabelValues(l.t.path).Observe(float64(len(l.values)))
+	l.t.metricLeafNodeEntries.Observe(float64(len(l.values)))
 
 	left := 0
 	right := len(l.values)
@@ -2781,7 +2795,7 @@ func (l *leafNode) split() ([]node, error) {
 	}
 
 	if size <= l.t.maxNodeSize {
-		metricsBtreeLeafNodeEntries.WithLabelValues(l.t.path).Observe(float64(len(l.values)))
+		l.t.metricLeafNodeEntries.Observe(float64(len(l.values)))
 		return []node{l}, nil
 	}
 
