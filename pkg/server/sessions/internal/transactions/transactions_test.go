@@ -23,6 +23,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/embedded/sql"
@@ -215,4 +216,52 @@ func TestEndingTxWithOpenReaderDoesNotLeakSnapshots(t *testing.T) {
 			}
 		})
 	}
+}
+
+// blockingReader stands in for a long query: Read returns only when its context ends.
+type blockingReader struct {
+	sql.RowReader
+	started chan struct{}
+}
+
+func (r blockingReader) Read(ctx context.Context) (*sql.Row, error) {
+	close(r.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRollbackInterruptsRunningRead(t *testing.T) {
+	db, err := database.NewDB("db1", nil, database.DefaultOptions().WithDBRootPath(t.TempDir()), logger.NewSimpleLogger("logger", os.Stdout))
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	_, _, err = db.SQLExec(ctx, nil, &schema.SQLExecRequest{Sql: "CREATE TABLE t (id INTEGER, PRIMARY KEY id)"})
+	require.NoError(t, err)
+
+	tx, err := NewTransaction(ctx, sql.DefaultTxOptions(), db, "session1")
+	require.NoError(t, err)
+
+	reader, err := tx.SQLQuery(ctx, &schema.SQLQueryRequest{Sql: "SELECT id FROM t"})
+	require.NoError(t, err)
+	r := reader.(*lockedReader)
+	started := make(chan struct{})
+	r.RowReader = blockingReader{RowReader: r.RowReader, started: started}
+
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := reader.Read(ctx)
+		readErr <- err
+	}()
+	<-started
+
+	rolledBack := make(chan error, 1)
+	go func() { rolledBack <- tx.Rollback() }()
+
+	select {
+	case err := <-rolledBack:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Rollback waited for the running read")
+	}
+	require.ErrorIs(t, <-readErr, context.Canceled)
 }

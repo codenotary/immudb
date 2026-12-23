@@ -33,6 +33,10 @@ type transaction struct {
 	db            database.DB
 	sessionID     string
 	readers       map[*lockedReader]struct{}
+
+	// cancelled by Rollback before it waits for the lock, so a long query cannot delay it
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type Transaction interface {
@@ -58,7 +62,11 @@ func NewTransaction(ctx context.Context, opts *sql.TxOptions, db database.DB, se
 		return nil, err
 	}
 
+	txCtx, cancel := context.WithCancel(context.Background())
+
 	return &transaction{
+		ctx:           txCtx,
+		cancel:        cancel,
 		sqlTx:         sqlTx,
 		transactionID: transactionID,
 		db:            db,
@@ -82,6 +90,8 @@ func (tx *transaction) IsClosed() bool {
 }
 
 func (tx *transaction) Rollback() error {
+	tx.cancel()
+
 	tx.mutex.Lock()
 	defer tx.mutex.Unlock()
 
@@ -153,6 +163,9 @@ func (tx *transaction) SQLQuery(ctx context.Context, request *schema.SQLQueryReq
 		return nil, sql.ErrNoOngoingTx
 	}
 
+	ctx, done := tx.withTxCtx(ctx)
+	defer done()
+
 	reader, err := tx.db.SQLQuery(ctx, tx.sqlTx, request)
 	if err != nil {
 		return nil, err
@@ -161,6 +174,13 @@ func (tx *transaction) SQLQuery(ctx context.Context, request *schema.SQLQueryReq
 	r := &lockedReader{RowReader: reader, tx: tx}
 	tx.readers[r] = struct{}{}
 	return r, nil
+}
+
+// withTxCtx returns ctx, also cancelled when the transaction is rolled back.
+func (tx *transaction) withTxCtx(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(tx.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // closeReaders must be called with tx.mutex held.
@@ -185,6 +205,8 @@ func (r *lockedReader) Read(ctx context.Context) (*sql.Row, error) {
 	if r.closed {
 		return nil, sql.ErrAlreadyClosed
 	}
+	ctx, done := r.tx.withTxCtx(ctx)
+	defer done()
 	return r.RowReader.Read(ctx)
 }
 
@@ -194,6 +216,8 @@ func (r *lockedReader) Columns(ctx context.Context) ([]sql.ColDescriptor, error)
 	if r.closed {
 		return nil, sql.ErrAlreadyClosed
 	}
+	ctx, done := r.tx.withTxCtx(ctx)
+	defer done()
 	return r.RowReader.Columns(ctx)
 }
 
