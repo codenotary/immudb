@@ -17,7 +17,9 @@ limitations under the License.
 package client
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -39,6 +41,7 @@ type Options struct {
 	HealthCheckRetries int               // Deprecated: no longer used
 	MTLs               bool              // If set to true, client should use MTLS for authentication
 	MTLsOptions        MTLsOptions       // MTLS settings if used
+	TLSKeyExchange     string            // TLS key exchange used by MTLS: "" or "default", or "mlkem1024"
 	Auth               bool              // Set to false if client does not use authentication
 	MaxRecvMsgSize     int               // Maximum size of received GRPC message
 	DialOptions        []grpc.DialOption // Additional GRPC dial options
@@ -165,6 +168,24 @@ func (o *Options) WithTokenFileName(tokenFileName string) *Options {
 func (o *Options) WithMTLsOptions(MTLsOptions MTLsOptions) *Options {
 	o.MTLsOptions = MTLsOptions
 	return o
+}
+
+// WithTLSKeyExchange sets the TLS key exchange: "default" or "mlkem1024"
+func (o *Options) WithTLSKeyExchange(keyExchange string) *Options {
+	o.TLSKeyExchange = keyExchange
+	return o
+}
+
+// TLSCurvePreferences maps a TLS key exchange name to tls.Config CurvePreferences; nil keeps Go's defaults.
+func TLSCurvePreferences(keyExchange string) ([]tls.CurveID, error) {
+	switch keyExchange {
+	case "", "default":
+		return nil, nil
+	case "mlkem1024":
+		return []tls.CurveID{tls.MLKEM1024}, nil
+	default:
+		return nil, fmt.Errorf("invalid tls-key-exchange %q: must be default or mlkem1024", keyExchange)
+	}
 }
 
 // WithDialOptions sets dialOptions

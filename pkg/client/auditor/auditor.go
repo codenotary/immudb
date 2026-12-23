@@ -19,7 +19,7 @@ package auditor
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -72,7 +72,7 @@ type defaultAuditor struct {
 	databases           []string
 	password            []byte
 	auditDatabases      []string
-	serverSigningPubKey *ecdsa.PublicKey
+	serverSigningPubKey crypto.PublicKey
 	notificationConfig  AuditNotificationConfig
 	serviceClient       schema.ImmuServiceClient
 	uuidProvider        state.UUIDProvider
@@ -99,7 +99,7 @@ func DefaultAuditor(
 	username string,
 	passwordBase64 string,
 	auditDatabases []string,
-	serverSigningPubKey *ecdsa.PublicKey,
+	serverSigningPubKey crypto.PublicKey,
 	notificationConfig AuditNotificationConfig,
 	serviceClient schema.ImmuServiceClient,
 	uuidProvider state.UUIDProvider,
@@ -290,7 +290,7 @@ func (a *defaultAuditor) audit() error {
 	serverID = a.getServerID(ctx)
 	prevState, err = a.history.Get(serverID, dbName)
 	if err != nil {
-		a.logger.Errorf(err.Error())
+		a.logger.Errorf("%s", err)
 		withError = true
 		return noErr
 	}
@@ -371,7 +371,7 @@ func (a *defaultAuditor) audit() error {
 			"so it will not overwrite the previous local state (at id %d)", a.index, dbName, state.TxId, prevState.TxId)
 	} else if prevState == nil || state.TxId != prevState.TxId {
 		if err := a.history.Set(serverID, dbName, state); err != nil {
-			a.logger.Errorf(err.Error())
+			a.logger.Errorf("%s", err)
 			return noErr
 		}
 	}
@@ -516,7 +516,7 @@ func (a *defaultAuditor) getServerID(ctx context.Context) string {
 		if err != state.ErrNoServerUuid {
 			a.logger.Errorf("error getting server UUID: %v", err)
 		} else {
-			a.logger.Warningf(err.Error())
+			a.logger.Warningf("%s", err)
 		}
 	}
 
