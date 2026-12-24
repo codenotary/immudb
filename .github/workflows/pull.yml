@@ -24,6 +24,11 @@ jobs:
             testClientOnly: true
             noWebconsole: true
 
+          - os: windows-11-arm
+            go: "1.25"
+            testClientOnly: true
+            noWebconsole: true
+
           - os: macos-latest
             go: "1.25"
             testClientOnly: true
