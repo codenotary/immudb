@@ -77,6 +77,8 @@ jobs:
         include:
           - os: windows-latest
             selector: '*-windows-amd64.exe'
+          - os: windows-11-arm
+            selector: '*-windows-arm64.exe'
           - os: ubuntu-latest
             selector: '*-linux-amd64'
           - os: ubuntu-latest

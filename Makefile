@@ -20,7 +20,7 @@ VERSION=1.12.5
 DEFAULT_WEBCONSOLE_VERSION=1.0.18
 SERVICES=immudb immuadmin immuclient
 # TARGETS=linux/amd64 windows/amd64 darwin/amd64 linux/s390x linux/arm64 freebsd/amd64 darwin/arm64
-TARGETS=linux/amd64 windows/amd64 darwin/amd64 linux/arm64 freebsd/amd64 darwin/arm64
+TARGETS=linux/amd64 windows/amd64 windows/arm64 darwin/amd64 linux/arm64 freebsd/amd64 darwin/arm64
 SWAGGER?=false
 FIPSENABLED?=false
 SWAGGERUIVERSION=4.15.5
@@ -266,6 +266,7 @@ dist/binaries:
     		done; \
 			CGO_ENABLED=0 GOOS=linux GOARCH=amd64 V_BUILD_NAME=./dist/$$service-v${VERSION}-linux-amd64-static make $$service-static ; \
     		mv ./dist/$$service-v${VERSION}-windows-amd64 ./dist/$$service-v${VERSION}-windows-amd64.exe; \
+    		mv ./dist/$$service-v${VERSION}-windows-arm64 ./dist/$$service-v${VERSION}-windows-arm64.exe; \
     	done
 
 
