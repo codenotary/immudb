@@ -35,6 +35,10 @@ func (c *immuClient) OpenSession(ctx context.Context, user []byte, pass []byte, 
 		return errors.New(stream.ErrChunkTooSmall).WithCode(errors.CodInvalidParameterValue)
 	}
 
+	if _, err := TLSCurvePreferences(c.Options.TLSKeyExchange); err != nil {
+		return err
+	}
+
 	dialOptions := c.SetupDialOptions(c.Options)
 
 	clientConn, err := grpc.NewClient(c.Options.Bind(), dialOptions...)

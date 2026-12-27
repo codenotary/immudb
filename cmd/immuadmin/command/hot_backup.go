@@ -17,6 +17,7 @@ limitations under the License.
 package immuadmin
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -32,6 +33,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/pkg/api/schema"
 	"github.com/codenotary/immudb/pkg/immuos"
 )
@@ -176,8 +178,12 @@ func (cl *commandlineHotBck) verifyOrCreateBackupFile(params *backupParams) (*os
 		if err != nil {
 			return nil, fmt.Errorf("cannot find file's last transaction %d in database: %v", last, err)
 		}
-		alh := schema.TxHeaderFromProto(txn.Header).Alh()
-		if !bytes.Equal(fileChecksum, alh[:]) {
+		hdr, err := schema.TxHeaderFromProto(txn.Header)
+		if err != nil {
+			return nil, err
+		}
+		alh := hdr.Alh()
+		if !bytes.Equal(fileChecksum, alh.Bytes()) {
 			return nil, fmt.Errorf("checksums for transaction %d in backup file and database differ - probably file was created from different database", last)
 		}
 		params.startTx = last + 1
@@ -284,9 +290,13 @@ func (cl *commandlineHotBck) backupTx(tx uint64, output io.Writer) error {
 		return err
 	}
 
-	alh := schema.TxHeaderFromProto(txn.Header).Alh()
+	hdr, err := schema.TxHeaderFromProto(txn.Header)
+	if err != nil {
+		return err
+	}
+	alh := hdr.Alh()
 
-	err = outputTx(tx, output, alh[:], content)
+	err = outputTx(tx, output, alh.Bytes(), content)
 	if err != nil {
 		return err
 	}
@@ -345,6 +355,13 @@ func (cl *commandlineHotBck) hotRestore(cmd *cobra.Command) {
 				return cl.verifyFile(file)
 			}
 
+			br := bufio.NewReader(file)
+			file = br
+			hashAlgorithm, err := backupHashAlgorithm(br)
+			if err != nil {
+				return err
+			}
+
 			dbExist, err := cl.isDbExists(args[0])
 			if err != nil {
 				return err
@@ -353,13 +370,13 @@ func (cl *commandlineHotBck) hotRestore(cmd *cobra.Command) {
 			var firstTx uint64
 			if dbExist {
 				// if initDbForRestore inserts first transaction, it returns non-zero firstTx
-				firstTx, err = cl.initDbForRestore(params, args[0], file)
+				firstTx, err = cl.initDbForRestore(params, args[0], file, hashAlgorithm)
 				if err != nil {
 					return err
 				}
 			} else {
 				// db does not exist - create as replica and use it
-				err = cl.createDb(args[0])
+				err = cl.createDb(args[0], hashAlgorithm)
 				if err != nil {
 					return err
 				}
@@ -467,10 +484,10 @@ func (cl *commandlineHotBck) isDbExists(name string) (bool, error) {
 // What DB is not empty, it reads first transaction from input stream. Because we cannot re-position in the stream,
 // in some situation (when there is no gap and no overlap between DB and file) this transaction gets restored to DB,
 // in this case non-zero tx ID is returned
-func (cl *commandlineHotBck) initDbForRestore(params *restoreParams, name string, file io.Reader) (uint64, error) {
-	lastTx, checksum, err := cl.useDb(name, params.replica)
+func (cl *commandlineHotBck) initDbForRestore(params *restoreParams, name string, file io.Reader, hashAlgorithm string) (uint64, error) {
+	lastTx, checksum, err := cl.useDb(name, params.replica, hashAlgorithm)
 	if err != nil {
-		return 0, nil
+		return 0, err
 	}
 	if lastTx == 0 { // db is empty - nothing to verify
 		return 0, nil
@@ -512,12 +529,22 @@ func (cl *commandlineHotBck) initDbForRestore(params *restoreParams, name string
 	return 0, nil
 }
 
-func (cl *commandlineHotBck) useDb(name string, replica bool) (uint64, []byte, error) {
+func (cl *commandlineHotBck) useDb(name string, replica bool, hashAlgorithm string) (uint64, []byte, error) {
 	udr, err := cl.immuClient.UseDatabase(cl.context, &schema.Database{DatabaseName: name})
 	if err != nil {
 		return 0, nil, err
 	}
 	cl.context = metadata.NewOutgoingContext(cl.context, metadata.Pairs("authorization", udr.GetToken()))
+
+	if hashAlgorithm != "" {
+		res, err := cl.immuClient.GetDatabaseSettingsV2(cl.context)
+		if err != nil {
+			return 0, nil, err
+		}
+		if dbAlg := res.GetSettings().GetHashAlgorithm().GetValue(); dbAlg != "" && dbAlg != hashAlgorithm {
+			return 0, nil, fmt.Errorf("database %s uses hash algorithm %s but the backup uses %s - restore not possible", name, dbAlg, hashAlgorithm)
+		}
+	}
 
 	if replica {
 		err = cl.immuClient.UpdateDatabase(cl.context, &schema.DatabaseSettings{DatabaseName: name, Replica: true})
@@ -530,18 +557,34 @@ func (cl *commandlineHotBck) useDb(name string, replica bool) (uint64, []byte, e
 	if err != nil {
 		return 0, nil, err
 	}
+	if state.TxId == 0 {
+		return 0, nil, nil
+	}
 
 	txn, err := cl.immuClient.TxByID(cl.context, state.TxId)
 	if err != nil {
 		return 0, nil, err
 	}
 
-	alh := schema.TxHeaderFromProto(txn.Header).Alh()
-	return state.TxId, alh[:], nil
+	hdr, err := schema.TxHeaderFromProto(txn.Header)
+	if err != nil {
+		return 0, nil, err
+	}
+	alh := hdr.Alh()
+	return state.TxId, alh.Bytes(), nil
 }
 
-func (cl *commandlineHotBck) createDb(name string) error {
-	err := cl.immuClient.CreateDatabase(cl.context, &schema.DatabaseSettings{DatabaseName: name, Replica: true, PrimaryDatabase: "dummy"})
+func (cl *commandlineHotBck) createDb(name string, hashAlgorithm string) error {
+	settings := &schema.DatabaseNullableSettings{
+		ReplicationSettings: &schema.ReplicationNullableSettings{
+			Replica:         &schema.NullableBool{Value: true},
+			PrimaryDatabase: &schema.NullableString{Value: "dummy"},
+		},
+	}
+	if hashAlgorithm != "" {
+		settings.HashAlgorithm = &schema.NullableString{Value: hashAlgorithm}
+	}
+	_, err := cl.immuClient.CreateDatabaseV2(cl.context, name, settings)
 	if err != nil {
 		return err
 	}
@@ -643,9 +686,13 @@ func (cl *commandlineHotBck) restoreTx(checksum, payload []byte) error {
 		return err
 	}
 
-	alh := schema.TxHeaderFromProto(hdr).Alh()
+	txHdr, err := schema.TxHeaderFromProto(hdr)
+	if err != nil {
+		return err
+	}
+	alh := txHdr.Alh()
 
-	if !bytes.Equal(checksum, alh[:]) {
+	if !bytes.Equal(checksum, alh.Bytes()) {
 		return fmt.Errorf("transaction checksums don't match")
 	}
 
@@ -693,6 +740,23 @@ func findTx(file io.Reader, tx uint64) (txID uint64, checksum []byte, payload []
 	}
 
 	return
+}
+
+// backupHashAlgorithm returns the hash algorithm of the first transaction in r without consuming it, or "" for an empty backup
+func backupHashAlgorithm(r *bufio.Reader) (string, error) {
+	header, err := r.Peek(headerSize)
+	if errors.Is(err, io.EOF) && len(header) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", ErrMalformedFile
+	}
+
+	alg, err := digest.ForSize(int(binary.BigEndian.Uint32(header[txSignSizeOffset:])))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrMalformedFile, err)
+	}
+	return alg.String(), nil
 }
 
 // read transaction, position stream pointer just after the transaction

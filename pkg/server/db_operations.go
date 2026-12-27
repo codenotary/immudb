@@ -98,13 +98,16 @@ func (s *ImmuServer) VerifiableSet(ctx context.Context, req *schema.VerifiableSe
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)
@@ -141,13 +144,16 @@ func (s *ImmuServer) VerifiableGet(ctx context.Context, req *schema.VerifiableGe
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)
@@ -214,13 +220,16 @@ func (s *ImmuServer) VerifiableTxById(ctx context.Context, req *schema.Verifiabl
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)
@@ -285,13 +294,16 @@ func (s *ImmuServer) VerifiableSetReference(ctx context.Context, req *schema.Ver
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)
@@ -346,13 +358,16 @@ func (s *ImmuServer) VerifiableZAdd(ctx context.Context, req *schema.VerifiableZ
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(vtx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)

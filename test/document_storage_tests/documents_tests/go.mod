@@ -1,6 +1,6 @@
 module github.com/codenotary/immudb/test/document_storage_tests/documents_tests
 
-go 1.25.0
+go 1.27
 
 require (
 	github.com/google/uuid v1.3.0

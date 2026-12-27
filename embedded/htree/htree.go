@@ -17,9 +17,10 @@ limitations under the License.
 package htree
 
 import (
-	"crypto/sha256"
 	"errors"
 	"math/bits"
+
+	"github.com/codenotary/immudb/embedded/digest"
 )
 
 var ErrMaxWidthExceeded = errors.New("htree: max width exceeded")
@@ -30,20 +31,25 @@ const LeafPrefix = byte(0)
 const NodePrefix = byte(1)
 
 type HTree struct {
-	levels   [][][sha256.Size]byte
+	alg      digest.Algorithm
+	levels   [][]digest.Digest
 	maxWidth int
 	width    int
-	root     [sha256.Size]byte
+	root     digest.Digest
 }
 
 type InclusionProof struct {
 	Leaf  int
 	Width int
-	Terms [][sha256.Size]byte
+	Terms []digest.Digest
 }
 
-func New(maxWidth int) (*HTree, error) {
-	var levels [][][sha256.Size]byte
+func New(maxWidth int, alg digest.Algorithm) (*HTree, error) {
+	if alg.Size() == 0 {
+		return nil, ErrIllegalArguments
+	}
+
+	var levels [][]digest.Digest
 
 	if maxWidth > 0 {
 		lw := 1
@@ -53,47 +59,45 @@ func New(maxWidth int) (*HTree, error) {
 
 		height := bits.Len64(uint64(maxWidth-1)) + 1
 
-		levels = make([][][sha256.Size]byte, height)
+		levels = make([][]digest.Digest, height)
 		for l := 0; l < height; l++ {
-			levels[l] = make([][sha256.Size]byte, lw>>l)
+			levels[l] = make([]digest.Digest, lw>>l)
 		}
 	}
 
 	return &HTree{
+		alg:      alg,
 		levels:   levels,
 		maxWidth: maxWidth,
 	}, nil
 }
 
-func (t *HTree) BuildWith(digests [][sha256.Size]byte) error {
+func (t *HTree) BuildWith(digests []digest.Digest) error {
 	if len(digests) > t.maxWidth {
 		return ErrMaxWidthExceeded
 	}
 
 	if len(digests) == 0 {
 		t.width = 0
-		t.root = sha256.Sum256(nil)
+		t.root = t.alg.Sum(nil)
 		return nil
 	}
 
-	for i, d := range digests {
-		leaf := [1 + sha256.Size]byte{LeafPrefix}
-		copy(leaf[1:], d[:])
-		t.levels[0][i] = sha256.Sum256(leaf[:])
+	for i := range digests {
+		if digests[i].Algorithm() != t.alg {
+			return ErrIllegalArguments
+		}
+		leafHash(&t.levels[0][i], &digests[i])
 	}
 
 	l := 0
 	w := len(digests)
 
 	for w > 1 {
-		b := [1 + 2*sha256.Size]byte{NodePrefix}
-
 		wn := 0
 
 		for i := 0; i+1 < w; i += 2 {
-			copy(b[1:], t.levels[l][i][:])
-			copy(b[1+sha256.Size:], t.levels[l][i+1][:])
-			t.levels[l+1][wn] = sha256.Sum256(b[:])
+			nodeHash(&t.levels[l+1][wn], &t.levels[l][i], &t.levels[l][i+1])
 			wn++
 		}
 
@@ -112,7 +116,7 @@ func (t *HTree) BuildWith(digests [][sha256.Size]byte) error {
 	return nil
 }
 
-func (t *HTree) Root() [sha256.Size]byte {
+func (t *HTree) Root() digest.Digest {
 	return t.root
 }
 
@@ -155,7 +159,7 @@ func (t *HTree) InclusionProof(i int) (proof *InclusionProof, err error) {
 		layer := bits.Len(uint(r - l))
 		index := l / (1 << layer)
 
-		proof.Terms = append([][sha256.Size]byte{t.levels[layer][index]}, proof.Terms...)
+		proof.Terms = append([]digest.Digest{t.levels[layer][index]}, proof.Terms...)
 
 		if n < 1 || (n == 1 && m == 0) {
 			return
@@ -163,33 +167,51 @@ func (t *HTree) InclusionProof(i int) (proof *InclusionProof, err error) {
 	}
 }
 
-func VerifyInclusion(proof *InclusionProof, digest, root [sha256.Size]byte) bool {
+func VerifyInclusion(proof *InclusionProof, d, root digest.Digest) bool {
 	if proof == nil {
 		return false
 	}
 
-	leaf := [1 + sha256.Size]byte{LeafPrefix}
-	copy(leaf[1:], digest[:])
+	alg := root.Algorithm()
+	if d.Algorithm() != alg {
+		return false
+	}
 
-	calcRoot := sha256.Sum256(leaf[:])
+	var calcRoot digest.Digest
+	leafHash(&calcRoot, &d)
 	i := proof.Leaf
 	r := proof.Width - 1
 
-	for _, t := range proof.Terms {
-		b := [1 + 2*sha256.Size]byte{NodePrefix}
-
-		if i%2 == 0 && i != r {
-			copy(b[1:], calcRoot[:])
-			copy(b[1+sha256.Size:], t[:])
-		} else {
-			copy(b[1:], t[:])
-			copy(b[1+sha256.Size:], calcRoot[:])
+	for j := range proof.Terms {
+		t := &proof.Terms[j]
+		if t.Algorithm() != alg {
+			return false
 		}
 
-		calcRoot = sha256.Sum256(b[:])
+		if i%2 == 0 && i != r {
+			nodeHash(&calcRoot, &calcRoot, t)
+		} else {
+			nodeHash(&calcRoot, t, &calcRoot)
+		}
+
 		i /= 2
 		r /= 2
 	}
 
 	return i == r && root == calcRoot
+}
+
+func leafHash(dst, d *digest.Digest) {
+	var b [1 + digest.MaxSize]byte
+	b[0] = LeafPrefix
+	n := d.CopyTo(b[1:])
+	d.Algorithm().SumInto(dst, b[:1+n])
+}
+
+func nodeHash(dst, l, r *digest.Digest) {
+	var b [1 + 2*digest.MaxSize]byte
+	b[0] = NodePrefix
+	n := l.CopyTo(b[1:])
+	n += r.CopyTo(b[1+n:])
+	l.Algorithm().SumInto(dst, b[:1+n])
 }

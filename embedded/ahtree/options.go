@@ -22,6 +22,7 @@ import (
 
 	"github.com/codenotary/immudb/embedded/appendable"
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
+	"github.com/codenotary/immudb/embedded/digest"
 )
 
 const DefaultFileSize = multiapp.DefaultFileSize
@@ -54,6 +55,8 @@ type Options struct {
 
 	dataCacheSlots    int
 	digestsCacheSlots int
+
+	hashAlgorithm digest.Algorithm
 
 	// Options below are only set during initialization and stored as metadata
 	fileSize          int
@@ -89,6 +92,10 @@ func (opts *Options) Validate() error {
 
 	if opts.fileSize <= 0 {
 		return fmt.Errorf("%w: invalid fileSize", ErrInvalidOptions)
+	}
+
+	if opts.hashAlgorithm.Size() == 0 {
+		return fmt.Errorf("%w: invalid hashAlgorithm", ErrInvalidOptions)
 	}
 
 	if opts.dataCacheSlots <= 0 {
@@ -176,5 +183,10 @@ func (opts *Options) WithCompresionLevel(compressionLevel int) *Options {
 
 func (opts *Options) WithAppFactory(appFactory AppFactoryFunc) *Options {
 	opts.appFactory = appFactory
+	return opts
+}
+
+func (opts *Options) WithHashAlgorithm(alg digest.Algorithm) *Options {
+	opts.hashAlgorithm = alg
 	return opts
 }

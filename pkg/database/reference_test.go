@@ -18,12 +18,12 @@ package database
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/api/schema"
 	"github.com/stretchr/testify/require"
@@ -86,14 +86,15 @@ func TestStoreReference(t *testing.T) {
 	require.Equal(t, []byte(`firstKey`), vitem.Entry.Key)
 	require.Equal(t, []byte(`firstValue`), vitem.Entry.Value)
 
-	inclusionProof := schema.InclusionProofFromProto(vitem.InclusionProof)
+	inclusionProof, err := schema.InclusionProofFromProto(vitem.InclusionProof)
+	require.NoError(t, err)
 
-	var eh [sha256.Size]byte
-	copy(eh[:], vitem.VerifiableTx.Tx.Header.EH)
+	eh, err := schema.DigestFromProto(vitem.VerifiableTx.Tx.Header.EH)
+	require.NoError(t, err)
 
 	entrySpec := EncodeReference([]byte(`myTag`), nil, []byte(`firstKey`), 0)
 
-	entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version))
+	entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version), digest.SHA256)
 	require.NoError(t, err)
 	require.NotNil(t, entrySpecDigest)
 
@@ -362,13 +363,16 @@ func TestStoreVerifiableReference(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, WrapWithPrefix([]byte(`myTag`), SetKeyPrefix), vtx.Tx.Entries[0].Key)
 
-	dualProof := schema.DualProofFromProto(vtx.DualProof)
+	dualProof, err := schema.DualProofFromProto(vtx.DualProof)
+	require.NoError(t, err)
+	hdr, err := schema.TxHeaderFromProto(txhdr)
+	require.NoError(t, err)
 
 	verifies := store.VerifyDualProof(
 		dualProof,
 		txhdr.Id,
 		vtx.Tx.Header.Id,
-		schema.TxHeaderFromProto(txhdr).Alh(),
+		hdr.Alh(),
 		dualProof.TargetTxHeader.Alh(),
 	)
 	require.True(t, verifies)

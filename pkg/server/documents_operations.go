@@ -328,13 +328,16 @@ func (s *ImmuServer) ProofDocument(ctx context.Context, req *protomodel.ProofDoc
 	}
 
 	if s.StateSigner != nil {
-		hdr := schema.TxHeaderFromProto(res.VerifiableTx.DualProof.TargetTxHeader)
+		hdr, err := schema.TxHeaderFromProto(res.VerifiableTx.DualProof.TargetTxHeader)
+		if err != nil {
+			return nil, err
+		}
 		alh := hdr.Alh()
 
 		newState := &schema.ImmutableState{
 			Db:     db.GetName(),
 			TxId:   hdr.ID,
-			TxHash: alh[:],
+			TxHash: alh.Bytes(),
 		}
 
 		err = s.StateSigner.Sign(newState)

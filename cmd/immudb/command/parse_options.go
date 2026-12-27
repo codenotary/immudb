@@ -17,6 +17,7 @@ limitations under the License.
 package immudb
 
 import (
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/pkg/server"
 	"github.com/codenotary/immudb/pkg/server/sessions"
 	"github.com/spf13/viper"
@@ -98,6 +99,11 @@ func parseOptions() (options *server.Options, err error) {
 	maxActiveDatabases := viper.GetInt("max-active-databases")
 	maxKeyLen := viper.GetInt("max-key-length")
 
+	hashAlgorithm, err := digest.Parse(viper.GetString("hash-algorithm"))
+	if err != nil {
+		return options, err
+	}
+
 	s3Storage := viper.GetBool("s3-storage")
 	s3RoleEnabled := viper.GetBool("s3-role-enabled")
 	s3Role := viper.GetString("s3-role")
@@ -136,7 +142,7 @@ func parseOptions() (options *server.Options, err error) {
 		WithMaxSessionAgeTime(viper.GetDuration("max-session-age-time")).
 		WithTimeout(viper.GetDuration("session-timeout"))
 
-	tlsConfig, err := setUpTLS(pkey, certificate, clientcas, mtls, autoCert)
+	tlsConfig, err := setUpTLS(pkey, certificate, clientcas, mtls, autoCert, viper.GetString("tls-min-version"), viper.GetString("tls-key-exchange"), viper.GetString("auto-cert-key"))
 	if err != nil {
 		return options, err
 	}
@@ -181,6 +187,7 @@ func parseOptions() (options *server.Options, err error) {
 		WithLogRequestMetadata(logRequestMetadata).
 		WithMaxActiveDatabases(maxActiveDatabases).
 		WithMaxKeyLen(maxKeyLen).
+		WithHashAlgorithm(hashAlgorithm).
 		WithAuditLog(auditLog).
 		WithAuditLogEvents(auditLogEvents)
 

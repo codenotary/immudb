@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/document"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/embedded/store"
@@ -50,6 +51,7 @@ var (
 	ErrIsReplica                  = errors.New("database is read-only because it's a replica")
 	ErrNotReplica                 = errors.New("database is NOT a replica")
 	ErrReplicaDivergedFromPrimary = errors.New("replica diverged from primary")
+	ErrHashAlgorithmMismatch      = schema.ErrHashAlgorithmMismatch
 	ErrInvalidRevision            = errors.New("invalid key revision number")
 )
 
@@ -72,6 +74,7 @@ type DB interface {
 	// State
 	Health() (waitingCount int, lastReleaseAt time.Time)
 	CurrentState() (*schema.ImmutableState, error)
+	HashAlgorithm() (digest.Algorithm, error)
 
 	Size() (uint64, error)
 
@@ -128,9 +131,9 @@ type DB interface {
 	WaitForIndexingUpto(ctx context.Context, txID uint64) error
 
 	TxByID(ctx context.Context, req *schema.TxRequest) (*schema.Tx, error)
-	ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh [sha256.Size]byte, err error)
+	ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh digest.Digest, err error)
 	ReplicateTx(ctx context.Context, exportedTx []byte, skipIntegrityCheck bool, waitForIndexing bool) (*schema.TxHeader, error)
-	AllowCommitUpto(txID uint64, alh [sha256.Size]byte) error
+	AllowCommitUpto(txID uint64, alh digest.Digest) error
 	DiscardPrecommittedTxsSince(txID uint64) error
 
 	VerifiableTxByID(ctx context.Context, req *schema.VerifiableTxRequest) (*schema.VerifiableTx, error)
@@ -152,7 +155,7 @@ type DB interface {
 
 type replicaState struct {
 	precommittedTxID uint64
-	precommittedAlh  [sha256.Size]byte
+	precommittedAlh  digest.Digest
 }
 
 // IDB database instance
@@ -750,9 +753,9 @@ func (d *db) CurrentState() (*schema.ImmutableState, error) {
 
 	return &schema.ImmutableState{
 		TxId:               lastTxID,
-		TxHash:             lastTxAlh[:],
+		TxHash:             lastTxAlh.Bytes(),
 		PrecommittedTxId:   lastPreTxID,
-		PrecommittedTxHash: lastPreTxAlh[:],
+		PrecommittedTxHash: lastPreTxAlh.Bytes(),
 	}, nil
 }
 
@@ -1250,7 +1253,10 @@ func (d *db) mayUpdateReplicaState(committedTxID uint64, newReplicaState *schema
 		return nil
 	}
 
-	newReplicaAlh := schema.DigestFromProto(newReplicaState.PrecommittedAlh)
+	newReplicaAlh, err := d.replicaAlh(newReplicaState.PrecommittedAlh)
+	if err != nil {
+		return err
+	}
 
 	replicaSt, ok := d.replicaStates[newReplicaState.UUID]
 	if ok {
@@ -1300,7 +1306,22 @@ func (d *db) mayUpdateReplicaState(committedTxID uint64, newReplicaState *schema
 	return nil
 }
 
-func (d *db) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh [sha256.Size]byte, err error) {
+// replicaAlh decodes an alh informed by a replica, which must use the hash algorithm of this database.
+func (d *db) replicaAlh(b []byte) (digest.Digest, error) {
+	alh, err := schema.DigestFromProto(b)
+	if err != nil {
+		return alh, err
+	}
+	if alg := d.st.HashAlgorithm(); alh.Algorithm() != alg {
+		return alh, fmt.Errorf("%w: replica uses %s, primary uses %s", ErrHashAlgorithmMismatch, alh.Algorithm(), alg)
+	}
+	return alh, nil
+}
+
+func (d *db) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh digest.Digest, err error) {
+	// zero alh sized for this database, so replicas never see another algorithm's length
+	mayCommitUpToAlh = d.st.HashAlgorithm().Load(make([]byte, digest.MaxSize))
+
 	if req == nil {
 		return nil, 0, mayCommitUpToAlh, ErrIllegalArguments
 	}
@@ -1331,7 +1352,10 @@ func (d *db) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txb
 				return nil, committedTxID, committedAlh, err
 			}
 
-			replicaCommittedAlh := schema.DigestFromProto(req.ReplicaState.CommittedAlh)
+			replicaCommittedAlh, err := d.replicaAlh(req.ReplicaState.CommittedAlh)
+			if err != nil {
+				return nil, committedTxID, committedAlh, err
+			}
 
 			if expectedReplicaCommitHdr.Alh() != replicaCommittedAlh {
 				return nil, expectedReplicaCommitHdr.ID, expectedReplicaCommitHdr.Alh(), fmt.Errorf("%w: replica commit state diverged from primary's", ErrReplicaDivergedFromPrimary)
@@ -1350,7 +1374,10 @@ func (d *db) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txb
 				return nil, committedTxID, committedAlh, err
 			}
 
-			replicaPreCommittedAlh := schema.DigestFromProto(req.ReplicaState.PrecommittedAlh)
+			replicaPreCommittedAlh, err := d.replicaAlh(req.ReplicaState.PrecommittedAlh)
+			if err != nil {
+				return nil, committedTxID, committedAlh, err
+			}
 
 			if expectedReplicaPrecommitHdr.Alh() != replicaPreCommittedAlh {
 				return nil, expectedReplicaPrecommitHdr.ID, expectedReplicaPrecommitHdr.Alh(), fmt.Errorf("%w: replica precommit state diverged from primary's", ErrReplicaDivergedFromPrimary)
@@ -1421,7 +1448,7 @@ func (d *db) ReplicateTx(ctx context.Context, exportedTx []byte, skipIntegrityCh
 }
 
 // AllowCommitUpto is used by replicas to commit transactions once committed in primary
-func (d *db) AllowCommitUpto(txID uint64, alh [sha256.Size]byte) error {
+func (d *db) AllowCommitUpto(txID uint64, alh digest.Digest) error {
 	d.mutex.RLock()
 	defer d.mutex.RUnlock()
 
@@ -1672,6 +1699,11 @@ func (d *db) Close() (err error) {
 	}()
 
 	return d.st.Close()
+}
+
+// HashAlgorithm returns the hash algorithm the store was created with.
+func (d *db) HashAlgorithm() (digest.Algorithm, error) {
+	return d.st.HashAlgorithm(), nil
 }
 
 // GetName ...

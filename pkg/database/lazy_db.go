@@ -18,11 +18,11 @@ package database
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"path/filepath"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/document"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/pkg/api/protomodel"
@@ -112,6 +112,16 @@ func (db *lazyDB) Health() (waitingCount int, lastReleaseAt time.Time) {
 
 func (db *lazyDB) CurrentState() (*schema.ImmutableState, error) {
 	return db.m.GetState(db.idx)
+}
+
+func (db *lazyDB) HashAlgorithm() (digest.Algorithm, error) {
+	d, err := db.m.Get(db.idx)
+	if err != nil {
+		return 0, err
+	}
+	defer db.m.Release(db.idx)
+
+	return d.HashAlgorithm()
 }
 
 func (db *lazyDB) Size() (uint64, error) {
@@ -434,21 +444,21 @@ func (db *lazyDB) TxByID(ctx context.Context, req *schema.TxRequest) (*schema.Tx
 	return d.TxByID(ctx, req)
 }
 
-func (db *lazyDB) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh [sha256.Size]byte, err error) {
+func (db *lazyDB) ExportTxByID(ctx context.Context, req *schema.ExportTxRequest) (txbs []byte, mayCommitUpToTxID uint64, mayCommitUpToAlh digest.Digest, err error) {
 	state, err := db.CurrentState()
 	if err != nil {
-		return nil, 0, [sha256.Size]byte{}, err
+		return nil, 0, digest.Digest{}, err
 	}
 
 	if !req.AllowPreCommitted {
 		if req.Tx > state.TxId {
-			return nil, 0, [sha256.Size]byte{}, ErrNoNewTransactions
+			return nil, 0, digest.Digest{}, ErrNoNewTransactions
 		}
 	}
 
 	d, err := db.m.Get(db.idx)
 	if err != nil {
-		return nil, 0, [sha256.Size]byte{}, err
+		return nil, 0, digest.Digest{}, err
 	}
 	defer db.m.Release(db.idx)
 
@@ -465,7 +475,7 @@ func (db *lazyDB) ReplicateTx(ctx context.Context, exportedTx []byte, skipIntegr
 	return d.ReplicateTx(ctx, exportedTx, skipIntegrityCheck, waitForIndexing)
 }
 
-func (db *lazyDB) AllowCommitUpto(txID uint64, alh [sha256.Size]byte) error {
+func (db *lazyDB) AllowCommitUpto(txID uint64, alh digest.Digest) error {
 	d, err := db.m.Get(db.idx)
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/codenotary/immudb/cmd/helper"
+	"github.com/codenotary/immudb/pkg/api/schema"
 	"github.com/codenotary/immudb/pkg/client"
 	"github.com/codenotary/immudb/pkg/server"
 	"github.com/codenotary/immudb/pkg/server/servertest"
@@ -252,4 +253,69 @@ func TestBackup(t *testing.T) {
 	out, err = ioutil.ReadAll(output)
 	require.NoError(t, err)
 	assert.Contains(t, string(out), "Error: checksums for transaction 14 in backup file and database differ - probably file was created from different database")
+}
+
+func TestRestoreHashAlgorithm(t *testing.T) {
+	cl := commandlineHotBck{}
+	cmd, _ := cl.NewCmd()
+
+	cmdl := commandlineHotBck{commandline: *getCmdline(t)}
+	cmdl.hotBackup(cmd)
+	cmdl.hotRestore(cmd)
+
+	output := bytes.NewBufferString("")
+	cmd.SetOut(output)
+	cmd.SetErr(output)
+
+	cmds := cmd.Commands()
+	cmds[0].PersistentPreRunE = nil
+	cmds[0].PersistentPostRun = nil
+	cmds[1].PersistentPreRunE = nil
+	cmds[1].PersistentPostRun = nil
+
+	ctx := context.Background()
+	ic := cmdl.immuClient
+
+	_, err := ic.CreateDatabaseV2(ctx, "src512", &schema.DatabaseNullableSettings{
+		HashAlgorithm: &schema.NullableString{Value: "sha512"},
+	})
+	require.NoError(t, err)
+	_, err = ic.UseDatabase(ctx, &schema.Database{DatabaseName: "src512"})
+	require.NoError(t, err)
+	for i := 0; i < 3; i++ {
+		_, err = ic.Set(ctx, []byte(fmt.Sprintf("key%d", i)), []byte("value"))
+		require.NoError(t, err)
+	}
+	srcState, err := ic.CurrentState(ctx)
+	require.NoError(t, err)
+	require.Len(t, srcState.TxHash, 64)
+
+	backupFile := filepath.Join(t.TempDir(), "sha512.backup")
+	cmd.SetArgs([]string{"hot-backup", "src512", "-o", backupFile})
+	require.NoError(t, cmd.Execute())
+
+	cmd.SetArgs([]string{"hot-restore", "dst512", "-i", backupFile})
+	require.NoError(t, cmd.Execute())
+
+	_, err = ic.UseDatabase(ctx, &schema.Database{DatabaseName: "dst512"})
+	require.NoError(t, err)
+	settings, err := ic.GetDatabaseSettingsV2(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "sha512", settings.Settings.HashAlgorithm.GetValue())
+	dstState, err := ic.CurrentState(ctx)
+	require.NoError(t, err)
+	require.Equal(t, srcState.TxId, dstState.TxId)
+	require.Equal(t, srcState.TxHash, dstState.TxHash)
+
+	_, err = ic.CreateDatabaseV2(ctx, "dst256", &schema.DatabaseNullableSettings{})
+	require.NoError(t, err)
+	_, err = ic.UseDatabase(ctx, &schema.Database{DatabaseName: "dst256"})
+	require.NoError(t, err)
+	_, err = ic.Set(ctx, []byte("key"), []byte("value"))
+	require.NoError(t, err)
+
+	output.Reset()
+	cmd.SetArgs([]string{"hot-restore", "dst256", "--append", "--force-replica", "-i", backupFile})
+	require.Error(t, cmd.Execute())
+	require.Contains(t, output.String(), "database dst256 uses hash algorithm sha256 but the backup uses sha512 - restore not possible")
 }

@@ -175,6 +175,7 @@ func options() *client.Options {
 		WithAddress(address).
 		WithTokenFileName(tokenFileName).
 		WithMTLs(mtls).WithPidPath(pidpath).
+		WithTLSKeyExchange(viper.GetString("tls-key-exchange")).
 		WithLogFileName(logfilename).
 		WithServerSigningPubKey(serverSigningPubKey)
 	if mtls {

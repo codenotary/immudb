@@ -18,10 +18,10 @@ package verification
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/sha256"
+	"crypto"
 	"fmt"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/document"
 	"github.com/codenotary/immudb/embedded/htree"
 	"github.com/codenotary/immudb/embedded/sql"
@@ -40,7 +40,7 @@ func VerifyDocument(ctx context.Context,
 	proof *protomodel.ProofDocumentResponse,
 	doc *structpb.Struct,
 	knownState *schema.ImmutableState,
-	serverSigningPubKey *ecdsa.PublicKey,
+	serverSigningPubKey crypto.PublicKey,
 ) (*schema.ImmutableState, error) {
 
 	if proof == nil || doc == nil {
@@ -57,22 +57,27 @@ func VerifyDocument(ctx context.Context,
 		return nil, err
 	}
 
+	var docHValue []byte
 	var keyFound int
 
 	for _, txEntry := range proof.VerifiableTx.Tx.Entries {
 		if bytes.Equal(txEntry.Key, encDocKey) {
-			hVal := sha256.Sum256(proof.EncodedDocument)
-
-			if !bytes.Equal(hVal[:], txEntry.HValue) {
-				return nil, store.ErrInvalidProof
-			}
-
+			docHValue = txEntry.HValue
 			keyFound++
 		}
 	}
 
 	if keyFound != 1 {
 		return nil, fmt.Errorf("%w: document entry was not found or it was found multiple times", store.ErrInvalidProof)
+	}
+
+	alg, err := schema.ResponseHashAlgorithm(knownState, proof.VerifiableTx.Tx.Header)
+	if err != nil {
+		return nil, err
+	}
+
+	if !bytes.Equal(alg.Sum(proof.EncodedDocument).Bytes(), docHValue) {
+		return nil, store.ErrInvalidProof
 	}
 
 	voff := sql.EncLenLen + sql.EncIDLen
@@ -108,23 +113,28 @@ func VerifyDocument(ctx context.Context,
 
 	entries := proof.VerifiableTx.Tx.Entries
 
-	htree, err := htree.New(len(entries))
+	htree, err := htree.New(len(entries), alg)
 	if err != nil {
 		return nil, err
 	}
 
-	entrySpecDigest, err := store.EntrySpecDigestFor(int(proof.VerifiableTx.Tx.Header.Version))
+	entrySpecDigest, err := store.EntrySpecDigestFor(int(proof.VerifiableTx.Tx.Header.Version), alg)
 	if err != nil {
 		return nil, err
 	}
 
-	digests := make([][sha256.Size]byte, len(entries))
+	digests := make([]digest.Digest, len(entries))
 
 	for i, e := range entries {
+		hVal, err := schema.DigestFromProto(e.HValue)
+		if err != nil {
+			return nil, err
+		}
+
 		eSpec := &store.EntrySpec{
 			Key:              e.Key,
 			Metadata:         schema.KVMetadataFromProto(e.Metadata),
-			HashValue:        schema.DigestFromProto(e.HValue),
+			HashValue:        hVal,
 			IsValueTruncated: true,
 		}
 		digests[i] = entrySpecDigest(eSpec)
@@ -135,13 +145,19 @@ func VerifyDocument(ctx context.Context,
 		return nil, err
 	}
 
-	txHdr := schema.TxHeaderFromProto(proof.VerifiableTx.Tx.Header)
+	txHdr, err := schema.TxHeaderFromProto(proof.VerifiableTx.Tx.Header)
+	if err != nil {
+		return nil, err
+	}
 
 	if htree.Root() != txHdr.Eh {
 		return nil, store.ErrInvalidProof
 	}
 
-	dualProof := schema.DualProofV2FromProto(proof.VerifiableTx.DualProof)
+	dualProof, err := schema.DualProofV2FromProto(proof.VerifiableTx.DualProof)
+	if err != nil {
+		return nil, err
+	}
 
 	sourceID := proof.VerifiableTx.DualProof.SourceTxHeader.Id
 	targetID := proof.VerifiableTx.DualProof.TargetTxHeader.Id
@@ -150,8 +166,8 @@ func VerifyDocument(ctx context.Context,
 		return nil, fmt.Errorf("%w: source tx is newer than target tx", store.ErrInvalidProof)
 	}
 
-	sourceAlh := schema.TxHeaderFromProto(proof.VerifiableTx.DualProof.SourceTxHeader).Alh()
-	targetAlh := schema.TxHeaderFromProto(proof.VerifiableTx.DualProof.TargetTxHeader).Alh()
+	sourceAlh := dualProof.SourceTxHeader.Alh()
+	targetAlh := dualProof.TargetTxHeader.Alh()
 
 	if txHdr.ID != sourceID && txHdr.ID != targetID {
 		return nil, fmt.Errorf("%w: tx must match source or target tx headers", store.ErrInvalidProof)
@@ -174,11 +190,11 @@ func VerifyDocument(ctx context.Context,
 			return nil, fmt.Errorf("%w: knownState alh must match source or target tx alh", store.ErrInvalidProof)
 		}
 
-		if knownState.TxId == sourceID && !bytes.Equal(knownState.TxHash, sourceAlh[:]) {
+		if knownState.TxId == sourceID && !bytes.Equal(knownState.TxHash, sourceAlh.Bytes()) {
 			return nil, fmt.Errorf("%w: knownState alh must match source or target tx alh", store.ErrInvalidProof)
 		}
 
-		if knownState.TxId == targetID && !bytes.Equal(knownState.TxHash, targetAlh[:]) {
+		if knownState.TxId == targetID && !bytes.Equal(knownState.TxHash, targetAlh.Bytes()) {
 			return nil, fmt.Errorf("%w: knownState alh must match source or target tx alh", store.ErrInvalidProof)
 		}
 	}
@@ -197,7 +213,7 @@ func VerifyDocument(ctx context.Context,
 	state := &schema.ImmutableState{
 		Db:        proof.Database,
 		TxId:      targetID,
-		TxHash:    targetAlh[:],
+		TxHash:    targetAlh.Bytes(),
 		Signature: proof.VerifiableTx.Signature,
 	}
 

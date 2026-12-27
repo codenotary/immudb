@@ -38,6 +38,7 @@ import (
 	"github.com/codenotary/immudb/embedded/appendable/multiapp"
 	"github.com/codenotary/immudb/embedded/appendable/singleapp"
 	"github.com/codenotary/immudb/embedded/cache"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/htree"
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/embedded/multierr"
@@ -119,8 +120,12 @@ var ErrIndexAlreadyInitialized = errors.New("index already initialized")
 const MaxKeyLen = 1024 // assumed to be not lower than hash size
 const MaxParallelIO = 127
 
-const cLogEntrySizeV1 = offsetSize + lszSize               // tx offset + hdr size
-const cLogEntrySizeV2 = offsetSize + lszSize + sha256.Size // tx offset + hdr size + alh
+const cLogEntrySizeV1 = offsetSize + lszSize // tx offset + hdr size
+
+// cLogEntrySizeV2 is the size of a commit-log entry carrying the alh: tx offset + hdr size + alh
+func cLogEntrySizeV2(alg digest.Algorithm) int {
+	return offsetSize + lszSize + alg.Size()
+}
 
 const txIDSize = 8
 const tsSize = 8
@@ -130,6 +135,10 @@ const offsetSize = 8
 
 // Version 2 includes `metaEmbeddedValues` and `metaPreallocFiles` into clog metadata
 const Version = 2
+
+// hashAlgorithmVersion stores carry `metaHashAlgorithm`; it is written under `metaStoreVersion`
+// instead of `metaVersion` so binaries predating it refuse to open them
+const hashAlgorithmVersion = 3
 
 const MaxTxHeaderVersion = 1
 
@@ -141,6 +150,8 @@ const (
 	metaFileSize       = "FILE_SIZE"
 	metaEmbeddedValues = "EMBEDDED_VALUES"
 	metaPreallocFiles  = "PREALLOC_FILES"
+	metaStoreVersion   = "STORE_VERSION"
+	metaHashAlgorithm  = "HASH_ALGORITHM"
 )
 
 const indexDirname = "index"
@@ -175,13 +186,15 @@ type ImmuStore struct {
 	cLog          appendable.Appendable
 	cLogEntrySize int
 
+	alg digest.Algorithm
+
 	cLogBuf *precommitBuffer
 
 	committedTxID uint64
-	committedAlh  [sha256.Size]byte
+	committedAlh  digest.Digest
 
 	inmemPrecommittedTxID uint64
-	inmemPrecommittedAlh  [sha256.Size]byte
+	inmemPrecommittedAlh  digest.Digest
 
 	precommittedTxLogSize int64
 
@@ -273,7 +286,12 @@ func Open(path string, opts *Options) (*ImmuStore, error) {
 	}
 
 	metadata := appendable.NewMetadata(nil)
-	metadata.PutInt(metaVersion, Version)
+	if opts.HashAlgorithm == digest.SHA256 {
+		metadata.PutInt(metaVersion, Version)
+	} else {
+		metadata.PutInt(metaStoreVersion, hashAlgorithmVersion)
+		metadata.Put(metaHashAlgorithm, []byte(opts.HashAlgorithm.String()))
+	}
 	metadata.PutBool(metaEmbeddedValues, opts.EmbeddedValues)
 	metadata.PutBool(metaPreallocFiles, opts.PreallocFiles)
 	metadata.PutInt(metaMaxTxEntries, opts.MaxTxEntries)
@@ -360,9 +378,32 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 
 	metadata := appendable.NewMetadata(cLog.Metadata())
 
+	alg := digest.SHA256
+
 	version, ok := metadata.GetInt(metaVersion)
-	if !ok {
-		return nil, fmt.Errorf("%w: can not read '%s' from metadata", ErrCorruptedCLog, "Version")
+	if ok {
+		if version > Version {
+			return nil, fmt.Errorf("%w: unsupported store version %d", ErrNewerVersionOrCorruptedData, version)
+		}
+	} else {
+		version, ok = metadata.GetInt(metaStoreVersion)
+		if !ok {
+			return nil, fmt.Errorf("%w: can not read '%s' from metadata", ErrCorruptedCLog, "Version")
+		}
+
+		if version != hashAlgorithmVersion {
+			return nil, fmt.Errorf("%w: unsupported store version %d", ErrNewerVersionOrCorruptedData, version)
+		}
+
+		algName, ok := metadata.Get(metaHashAlgorithm)
+		if !ok {
+			return nil, fmt.Errorf("%w: can not read '%s' from metadata", ErrCorruptedCLog, "HashAlgorithm")
+		}
+
+		alg, err = digest.Parse(string(algName))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrCorruptedCLog, err)
+		}
 	}
 
 	var cLogEntrySize int
@@ -370,7 +411,7 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 	if version <= 1 {
 		cLogEntrySize = cLogEntrySizeV1
 	} else {
-		cLogEntrySize = cLogEntrySizeV2
+		cLogEntrySize = cLogEntrySizeV2(alg)
 	}
 
 	embeddedValues, ok := metadata.GetBool(metaEmbeddedValues)
@@ -429,6 +470,9 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 	}
 	if opts.FileSize != fileSize {
 		opts.logger.Warningf("FileSize option (%d) ignored; using stored value (%d) set at store creation", opts.FileSize, fileSize)
+	}
+	if opts.HashAlgorithm != alg {
+		opts.logger.Warningf("HashAlgorithm option (%s) ignored; using stored value (%s) set at store creation", opts.HashAlgorithm, alg)
 	}
 
 	cLogSize, err := cLog.Size()
@@ -493,7 +537,7 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 
 	var committedTxID uint64
 
-	committedAlh := sha256.Sum256(nil)
+	committedAlh := alg.Sum(nil)
 
 	if cLogSize > 0 {
 		b := make([]byte, cLogEntrySize)
@@ -508,8 +552,8 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 		committedTxLogSize = committedTxOffset + int64(committedTxSize)
 		committedTxID = uint64(cLogSize) / uint64(cLogEntrySize)
 
-		if cLogEntrySize == cLogEntrySizeV2 {
-			copy(committedAlh[:], b[txIDSize+lszSize:])
+		if cLogEntrySize > cLogEntrySizeV1 {
+			committedAlh = alg.Load(b[txIDSize+lszSize:])
 		}
 
 		txLogFileSize, err := txLog.Size()
@@ -526,13 +570,14 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 		poolSize:     opts.MaxConcurrency,
 		maxTxEntries: maxTxEntries,
 		maxKeyLen:    maxKeyLen,
+		alg:          alg,
 		preallocated: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("invalid configuration, couldn't initialize transaction holder pool")
 	}
 
-	maxTxSize := maxTxSize(maxTxEntries, maxKeyLen, maxTxMetadataLen, maxKVMetadataLen)
+	maxTxSize := maxTxSize(maxTxEntries, maxKeyLen, maxTxMetadataLen, maxKVMetadataLen, alg)
 	txbs := make([]byte, maxTxSize)
 
 	if cLogSize > 0 {
@@ -552,7 +597,7 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 			committedAlh = tx.header.Alh()
 		}
 
-		if cLogEntrySize == cLogEntrySizeV2 {
+		if cLogEntrySize > cLogEntrySizeV1 {
 			if committedAlh != tx.header.Alh() {
 				return nil, fmt.Errorf("corrupted transaction log: digest mismatch in the last transaction: %w", err)
 			}
@@ -639,7 +684,8 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 		WithRetryableSync(opts.Synced).
 		WithAutoSync(true).
 		WithWriteBufferSize(opts.AHTOpts.WriteBufferSize).
-		WithSyncThld(opts.AHTOpts.SyncThld)
+		WithSyncThld(opts.AHTOpts.SyncThld).
+		WithHashAlgorithm(alg)
 
 	if opts.appFactory != nil {
 		ahtOpts.WithAppFactory(func(rootPath, subPath string, appOpts *multiapp.Options) (appendable.Appendable, error) {
@@ -669,6 +715,8 @@ func OpenWith(path string, vLogs []appendable.Appendable, txLog, cLog appendable
 
 		cLog:          cLog,
 		cLogEntrySize: cLogEntrySize,
+
+		alg: alg,
 
 		cLogBuf: cLogBuf,
 
@@ -1132,6 +1180,7 @@ func (s *ImmuStore) NewTxHolderPool(poolSize int, preallocated bool) (TxPool, er
 		poolSize:     poolSize,
 		maxTxEntries: s.maxTxEntries,
 		maxKeyLen:    s.maxKeyLen,
+		alg:          s.alg,
 		preallocated: preallocated,
 	})
 }
@@ -1209,14 +1258,14 @@ func (s *ImmuStore) SnapshotMustIncludeTxIDWithRenewalPeriod(ctx context.Context
 	}, nil
 }
 
-func (s *ImmuStore) CommittedAlh() (uint64, [sha256.Size]byte) {
+func (s *ImmuStore) CommittedAlh() (uint64, digest.Digest) {
 	s.commitStateRWMutex.RLock()
 	defer s.commitStateRWMutex.RUnlock()
 
 	return s.committedTxID, s.committedAlh
 }
 
-func (s *ImmuStore) PrecommittedAlh() (uint64, [sha256.Size]byte) {
+func (s *ImmuStore) PrecommittedAlh() (uint64, digest.Digest) {
 	s.commitStateRWMutex.RLock()
 	defer s.commitStateRWMutex.RUnlock()
 
@@ -1236,7 +1285,7 @@ func (s *ImmuStore) PrecommittedAlh() (uint64, [sha256.Size]byte) {
 	return txID, alh
 }
 
-func (s *ImmuStore) precommittedAlh() (uint64, [sha256.Size]byte) {
+func (s *ImmuStore) precommittedAlh() (uint64, digest.Digest) {
 	s.commitStateRWMutex.RLock()
 	defer s.commitStateRWMutex.RUnlock()
 
@@ -1267,7 +1316,7 @@ func (s *ImmuStore) syncBinaryLinking() error {
 		}
 
 		alh := tx.header.Alh()
-		s.aht.Append(alh[:])
+		s.aht.Append(alh.Bytes())
 
 		if tx.header.ID%1000 == 0 {
 			s.logger.Infof("binary-linking at '%s' in progress: processing tx: %d", s.path, tx.header.ID)
@@ -1374,12 +1423,12 @@ func (s *ImmuStore) FlushIndexes(cleanupPercentage float32, synced bool) error {
 	return nil
 }
 
-func maxTxSize(maxTxEntries, maxKeyLen, maxTxMetadataLen, maxKVMetadataLen int) int {
+func maxTxSize(maxTxEntries, maxKeyLen, maxTxMetadataLen, maxKVMetadataLen int, alg digest.Algorithm) int {
 	return txIDSize /*txID*/ +
 		tsSize /*ts*/ +
 		txIDSize /*blTxID*/ +
-		sha256.Size /*blRoot*/ +
-		sha256.Size /*prevAlh*/ +
+		alg.Size() /*blRoot*/ +
+		alg.Size() /*prevAlh*/ +
 		sszSize /*versioin*/ +
 		sszSize /*txMetadataLen*/ +
 		maxTxMetadataLen +
@@ -1390,9 +1439,9 @@ func maxTxSize(maxTxEntries, maxKeyLen, maxTxMetadataLen, maxKVMetadataLen int) 
 			maxKeyLen /*key*/ +
 			lszSize /*vLen*/ +
 			offsetSize /*vOff*/ +
-			sha256.Size /*hValue*/) +
-		sha256.Size /*eH*/ +
-		sha256.Size /*txH*/
+			alg.Size() /*hValue*/) +
+		alg.Size() /*eH*/ +
+		alg.Size() /*txH*/
 }
 
 func (s *ImmuStore) ReadOnly() bool {
@@ -1421,6 +1470,10 @@ func (s *ImmuStore) MaxIOConcurrency() int {
 
 func (s *ImmuStore) MaxTxEntries() int {
 	return s.maxTxEntries
+}
+
+func (s *ImmuStore) HashAlgorithm() digest.Algorithm {
+	return s.alg
 }
 
 func (s *ImmuStore) MaxKeyLen() int {
@@ -1704,7 +1757,7 @@ func (s *ImmuStore) precommit(ctx context.Context, otx *OngoingTx, hdr *TxHeader
 		if e.IsValueTruncated {
 			txe.hVal = e.HashValue
 		} else {
-			txe.hVal = sha256.Sum256(e.Value)
+			s.alg.SumInto(&txe.hVal, e.Value)
 		}
 	}
 
@@ -1751,12 +1804,15 @@ func (s *ImmuStore) precommit(ctx context.Context, otx *OngoingTx, hdr *TxHeader
 			return nil, err
 		}
 
-		var blRoot [sha256.Size]byte
+		blRoot := zeroDigest(s.alg)
 
 		if hdr.BlTxID > 0 {
-			blRoot, err = s.aht.RootAt(hdr.BlTxID)
+			root, err := s.aht.RootAt(hdr.BlTxID)
 			if err != nil && !errors.Is(err, ahtree.ErrEmptyTree) {
 				return nil, err
+			}
+			if err == nil {
+				blRoot = root
 			}
 		}
 
@@ -1873,13 +1929,16 @@ func (s *ImmuStore) performPrecommit(tx *Tx, entries []*EntrySpec, ts int64, blT
 	tx.header.Ts = ts
 
 	tx.header.BlTxID = blTxID
+	tx.header.BlRoot = zeroDigest(s.alg)
 
 	if blTxID > 0 {
 		blRoot, err := s.aht.RootAt(blTxID)
 		if err != nil && !errors.Is(err, ahtree.ErrEmptyTree) {
 			return err
 		}
-		tx.header.BlRoot = blRoot
+		if err == nil {
+			tx.header.BlRoot = blRoot
+		}
 	}
 
 	if tx.header.ID <= tx.header.BlTxID {
@@ -1897,10 +1956,8 @@ func (s *ImmuStore) performPrecommit(tx *Tx, entries []*EntrySpec, ts int64, blT
 	txSize += tsSize
 	binary.BigEndian.PutUint64(s._txbs[txSize:], uint64(tx.header.BlTxID))
 	txSize += txIDSize
-	copy(s._txbs[txSize:], tx.header.BlRoot[:])
-	txSize += sha256.Size
-	copy(s._txbs[txSize:], tx.header.PrevAlh[:])
-	txSize += sha256.Size
+	txSize += tx.header.BlRoot.CopyTo(s._txbs[txSize:])
+	txSize += tx.header.PrevAlh.CopyTo(s._txbs[txSize:])
 
 	binary.BigEndian.PutUint16(s._txbs[txSize:], uint16(tx.header.Version))
 	txSize += sszSize
@@ -1992,15 +2049,13 @@ func (s *ImmuStore) performPrecommit(tx *Tx, entries []*EntrySpec, ts int64, blT
 		txSize += lszSize
 		binary.BigEndian.PutUint64(s._txbs[txSize:], uint64(txe.vOff))
 		txSize += offsetSize
-		copy(s._txbs[txSize:], txe.hVal[:])
-		txSize += sha256.Size
+		txSize += txe.hVal.CopyTo(s._txbs[txSize:])
 	}
 
 	// tx serialization using pre-allocated buffer
 	alh := tx.header.Alh()
 
-	copy(s._txbs[txSize:], alh[:])
-	txSize += sha256.Size
+	txSize += alh.CopyTo(s._txbs[txSize:])
 
 	txbs := make([]byte, txSize)
 	copy(txbs, s._txbs[:txSize])
@@ -2019,7 +2074,7 @@ func (s *ImmuStore) performPrecommit(tx *Tx, entries []*EntrySpec, ts int64, blT
 	if err != nil {
 		return err
 	}
-	_, _, err = s.aht.Append(alh[:])
+	_, _, err = s.aht.Append(alh.Bytes())
 	if err != nil {
 		return err
 	}
@@ -2174,7 +2229,7 @@ func (s *ImmuStore) mayCommit() error {
 	}
 
 	var commitUpToTxID uint64
-	var commitUpToTxAlh [sha256.Size]byte
+	var commitUpToTxAlh digest.Digest
 
 	// cLog.Append copies the input slice into its own write buffer
 	// (singleapp.AppendableFile.write copies into writeBuffer), so reusing
@@ -2189,8 +2244,8 @@ func (s *ImmuStore) mayCommit() error {
 		binary.BigEndian.PutUint64(cb, uint64(txOff))
 		binary.BigEndian.PutUint32(cb[offsetSize:], uint32(txSize))
 
-		if s.cLogEntrySize == cLogEntrySizeV2 {
-			copy(cb[offsetSize+lszSize:], alh[:])
+		if s.cLogEntrySize > cLogEntrySizeV1 {
+			alh.CopyTo(cb[offsetSize+lszSize:])
 		}
 
 		_, _, err = s.cLog.Append(cb)
@@ -2388,7 +2443,7 @@ func (s *ImmuStore) preCommitWith(ctx context.Context, callback func(txID uint64
 		if e.IsValueTruncated {
 			txe.hVal = e.HashValue
 		} else {
-			txe.hVal = sha256.Sum256(e.Value)
+			s.alg.SumInto(&txe.hVal, e.Value)
 		}
 	}
 
@@ -2420,17 +2475,17 @@ func (s *ImmuStore) preCommitWith(ctx context.Context, callback func(txID uint64
 type DualProofV2 struct {
 	SourceTxHeader   *TxHeader
 	TargetTxHeader   *TxHeader
-	InclusionProof   [][sha256.Size]byte
-	ConsistencyProof [][sha256.Size]byte
+	InclusionProof   []digest.Digest
+	ConsistencyProof []digest.Digest
 }
 
 type DualProof struct {
 	SourceTxHeader     *TxHeader
 	TargetTxHeader     *TxHeader
-	InclusionProof     [][sha256.Size]byte
-	ConsistencyProof   [][sha256.Size]byte
-	TargetBlTxAlh      [sha256.Size]byte
-	LastInclusionProof [][sha256.Size]byte
+	InclusionProof     []digest.Digest
+	ConsistencyProof   []digest.Digest
+	TargetBlTxAlh      digest.Digest
+	LastInclusionProof []digest.Digest
 	LinearProof        *LinearProof
 	LinearAdvanceProof *LinearAdvanceProof
 }
@@ -2547,7 +2602,7 @@ func (s *ImmuStore) DualProof(sourceTxHdr, targetTxHdr *TxHeader) (proof *DualPr
 type LinearProof struct {
 	SourceTxID uint64
 	TargetTxID uint64
-	Terms      [][sha256.Size]byte
+	Terms      []digest.Digest
 }
 
 // LinearProof returns a list of hashes to calculate Alh@targetTxID from Alh@sourceTxID
@@ -2572,7 +2627,7 @@ func (s *ImmuStore) LinearProof(sourceTxID, targetTxID uint64) (*LinearProof, er
 		return nil, err
 	}
 
-	proof := make([][sha256.Size]byte, targetTxID-sourceTxID+1)
+	proof := make([]digest.Digest, targetTxID-sourceTxID+1)
 	proof[0] = tx.header.Alh()
 
 	for i := 1; i < len(proof); i++ {
@@ -2618,10 +2673,10 @@ func (s *ImmuStore) LinearAdvanceProof(sourceTxID, targetTxID uint64, targetBlTx
 		return nil, err
 	}
 
-	linearProofTerms := make([][sha256.Size]byte, targetTxID-sourceTxID)
+	linearProofTerms := make([]digest.Digest, targetTxID-sourceTxID)
 	linearProofTerms[0] = tx.header.Alh()
 
-	inclusionProofs := make([][][sha256.Size]byte, targetTxID-sourceTxID-1)
+	inclusionProofs := make([][]digest.Digest, targetTxID-sourceTxID-1)
 
 	for txID := sourceTxID + 1; txID < targetTxID; txID++ {
 		inclusionProof, err := s.aht.InclusionProof(txID, targetBlTxID)
@@ -2644,8 +2699,8 @@ func (s *ImmuStore) LinearAdvanceProof(sourceTxID, targetTxID uint64, targetBlTx
 }
 
 type LinearAdvanceProof struct {
-	LinearProofTerms [][sha256.Size]byte
-	InclusionProofs  [][][sha256.Size]byte
+	LinearProofTerms []digest.Digest
+	InclusionProofs  [][]digest.Digest
 }
 
 func (s *ImmuStore) txOffsetAndSize(txID uint64) (int64, int, error) {
@@ -2811,7 +2866,7 @@ func (s *ImmuStore) ExportTx(txID uint64, allowPrecommitted bool, skipIntegrityC
 			isValueTruncated = true
 
 			// vHashLen
-			binary.BigEndian.PutUint32(blen[:], uint32(len(e.hVal)))
+			binary.BigEndian.PutUint32(blen[:], uint32(e.hVal.Size()))
 			_, err = buf.Write(blen[:])
 			if err != nil {
 				s._valBsMux.Unlock()
@@ -2819,7 +2874,7 @@ func (s *ImmuStore) ExportTx(txID uint64, allowPrecommitted bool, skipIntegrityC
 			}
 
 			// vHash
-			_, err = buf.Write(e.hVal[:])
+			_, err = buf.Write(e.hVal.Bytes())
 			if err != nil {
 				s._valBsMux.Unlock()
 				return nil, err
@@ -2870,9 +2925,9 @@ func (s *ImmuStore) ReplicateTx(ctx context.Context, exportedTx []byte, skipInte
 	}
 
 	hdr := &TxHeader{}
-	err := hdr.ReadFrom(exportedTx[i : i+hdrLen])
+	err := hdr.ReadFrom(exportedTx[i:i+hdrLen], s.alg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading exported tx header with %s digests: %w", s.alg, err)
 	}
 	i += hdrLen
 
@@ -2966,7 +3021,11 @@ func (s *ImmuStore) ReplicateTx(ctx context.Context, exportedTx []byte, skipInte
 	for _, e := range entries {
 		var err error
 		if isTruncated {
-			err = txSpec.set(e.Key, e.Metadata, nil, digest(e.Value), isTruncated, false)
+			hVal, err := digest.FromBytes(s.alg, e.Value)
+			if err != nil {
+				return nil, fmt.Errorf("%w: truncated value digest: %w", ErrIllegalArguments, err)
+			}
+			err = txSpec.set(e.Key, e.Metadata, nil, hVal, isTruncated, false)
 		} else {
 			err = txSpec.set(e.Key, e.Metadata, e.Value, e.HashValue, isTruncated, false)
 		}
@@ -3133,6 +3192,10 @@ func (s *ImmuStore) readTx(txID uint64, allowPrecommitted bool, skipIntegrityChe
 		return err
 	}
 
+	if tx.alg != s.alg {
+		return fmt.Errorf("%w: tx holder uses %s digests, store uses %s", ErrIllegalArguments, tx.alg, s.alg)
+	}
+
 	err = tx.readFrom(r, skipIntegrityCheck)
 	if errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: unexpected EOF while reading tx %d", ErrCorruptedTxData, txID)
@@ -3147,7 +3210,7 @@ func (s *ImmuStore) ReadTxHeader(txID uint64, allowPrecommitted bool, skipIntegr
 		return nil, err
 	}
 
-	tdr := &txDataReader{r: r, skipIntegrityCheck: skipIntegrityCheck}
+	tdr := &txDataReader{r: r, alg: s.alg, skipIntegrityCheck: skipIntegrityCheck}
 
 	header, err := tdr.readHeader(s.maxTxEntries)
 	if err != nil {
@@ -3168,7 +3231,7 @@ func (s *ImmuStore) ReadTxHeader(txID uint64, allowPrecommitted bool, skipIntegr
 		}
 	}
 
-	htree, err := htree.New(header.NEntries)
+	htree, err := htree.New(header.NEntries, s.alg)
 	if err != nil {
 		return nil, err
 	}
@@ -3189,7 +3252,7 @@ func (s *ImmuStore) ReadTxEntry(txID uint64, key []byte, skipIntegrityCheck bool
 		return nil, nil, err
 	}
 
-	tdr := &txDataReader{r: r, skipIntegrityCheck: skipIntegrityCheck}
+	tdr := &txDataReader{r: r, alg: s.alg, skipIntegrityCheck: skipIntegrityCheck}
 
 	header, err := tdr.readHeader(s.maxTxEntries)
 	if err != nil {
@@ -3218,7 +3281,7 @@ func (s *ImmuStore) ReadTxEntry(txID uint64, key []byte, skipIntegrityCheck bool
 		return nil, nil, ErrKeyNotFound
 	}
 
-	htree, err := htree.New(header.NEntries)
+	htree, err := htree.New(header.NEntries, s.alg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3267,7 +3330,7 @@ func (s *ImmuStore) ReadValue(entry *TxEntry) ([]byte, error) {
 
 // readValueAt fills b with the value referenced by off
 // expected value size and digest may be required for validations to pass
-func (s *ImmuStore) readValueAt(b []byte, off int64, hvalue [sha256.Size]byte, skipIntegrityCheck bool) (n int, err error) {
+func (s *ImmuStore) readValueAt(b []byte, off int64, hvalue digest.Digest, skipIntegrityCheck bool) (n int, err error) {
 	vLogID, offset := decodeOffset(off)
 
 	if !s.embeddedValues && vLogID == 0 && len(b) > 0 {
@@ -3319,7 +3382,7 @@ func (s *ImmuStore) readValueAt(b []byte, off int64, hvalue [sha256.Size]byte, s
 	// either value was empty (n == 0)
 	// or a non-empty value (n > 0) was read from cache or disk
 
-	if !skipIntegrityCheck && (len(b) != n || hvalue != sha256.Sum256(b[:n])) {
+	if !skipIntegrityCheck && (len(b) != n || hvalue != s.alg.Sum(b[:n])) {
 		return n, fmt.Errorf("%w: value length or digest mismatch", ErrCorruptedData)
 	}
 
@@ -3442,7 +3505,7 @@ func (s *ImmuStore) sync() error {
 	}
 
 	var commitUpToTxID uint64
-	var commitUpToTxAlh [sha256.Size]byte
+	var commitUpToTxAlh digest.Digest
 
 	// cLog.Append copies the input slice into its own write buffer
 	// (singleapp.AppendableFile.write copies into writeBuffer), so reusing
@@ -3457,8 +3520,8 @@ func (s *ImmuStore) sync() error {
 		binary.BigEndian.PutUint64(cb, uint64(txOff))
 		binary.BigEndian.PutUint32(cb[offsetSize:], uint32(txSize))
 
-		if s.cLogEntrySize == cLogEntrySizeV2 {
-			copy(cb[offsetSize+lszSize:], alh[:])
+		if s.cLogEntrySize > cLogEntrySizeV1 {
+			alh.CopyTo(cb[offsetSize+lszSize:])
 		}
 
 		_, _, err = s.cLog.Append(cb)
@@ -3606,7 +3669,7 @@ func (s *ImmuStore) readTxOffsetAt(txID uint64, allowPrecommitted bool, index in
 		return nil, err
 	}
 
-	tdr := &txDataReader{r: r}
+	tdr := &txDataReader{r: r, alg: s.alg}
 
 	hdr, err := tdr.readHeader(s.maxTxEntries)
 	if err != nil {
@@ -3756,8 +3819,7 @@ func (s *ImmuStore) TruncateUptoTx(minTxID uint64) error {
 	return merr.Reduce()
 }
 
-func digest(s []byte) [sha256.Size]byte {
-	var a [sha256.Size]byte
-	copy(a[:], s)
-	return a
+func zeroDigest(alg digest.Algorithm) digest.Digest {
+	var z [digest.MaxSize]byte
+	return alg.Load(z[:])
 }

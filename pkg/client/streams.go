@@ -20,12 +20,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"io"
 	"time"
 
 	"github.com/codenotary/immudb/pkg/client/errors"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/api/schema"
 	"github.com/codenotary/immudb/pkg/database"
@@ -206,9 +206,17 @@ func (c *immuClient) _streamVerifiedSet(ctx context.Context, kvs []*stream.KeyVa
 		return nil, store.ErrCorruptedData
 	}
 
-	tx := schema.TxFromProto(verifiableTx.Tx)
+	tx, err := schema.TxFromProto(verifiableTx.Tx)
+	if err != nil {
+		return nil, err
+	}
 
-	entrySpecDigest, err := store.EntrySpecDigestFor(tx.Header().Version)
+	alg, err := schema.ResponseHashAlgorithm(state, verifiableTx.Tx.Header)
+	if err != nil {
+		return nil, err
+	}
+
+	entrySpecDigest, err := store.EntrySpecDigestFor(tx.Header().Version, alg)
 	if err != nil {
 		return nil, err
 	}
@@ -230,21 +238,27 @@ func (c *immuClient) _streamVerifiedSet(ctx context.Context, kvs []*stream.KeyVa
 		}
 	}
 
-	if tx.Header().Eh != schema.DigestFromProto(verifiableTx.DualProof.TargetTxHeader.EH) {
+	if !bytes.Equal(tx.Header().Eh.Bytes(), verifiableTx.DualProof.TargetTxHeader.EH) {
 		return nil, store.ErrCorruptedData
 	}
 
 	var sourceID, targetID uint64
-	var sourceAlh, targetAlh [sha256.Size]byte
+	var sourceAlh, targetAlh digest.Digest
 
 	sourceID = state.TxId
-	sourceAlh = schema.DigestFromProto(state.TxHash)
+	sourceAlh, err = stateAlh(state)
+	if err != nil {
+		return nil, err
+	}
 	targetID = tx.Header().ID
 	targetAlh = tx.Header().Alh()
 
 	if state.TxId > 0 {
-		dualProof := schema.DualProofFromProto(verifiableTx.DualProof)
-		err := c.verifyDualProof(
+		dualProof, err := schema.DualProofFromProto(verifiableTx.DualProof)
+		if err != nil {
+			return nil, err
+		}
+		err = c.verifyDualProof(
 			ctx,
 			dualProof,
 			sourceID,
@@ -260,7 +274,7 @@ func (c *immuClient) _streamVerifiedSet(ctx context.Context, kvs []*stream.KeyVa
 	newState := &schema.ImmutableState{
 		Db:        c.currentDatabase(),
 		TxId:      targetID,
-		TxHash:    targetAlh[:],
+		TxHash:    targetAlh.Bytes(),
 		Signature: verifiableTx.Signature,
 	}
 
@@ -313,18 +327,29 @@ func (c *immuClient) _streamVerifiedGet(ctx context.Context, req *schema.Verifia
 		return nil, err
 	}
 
-	entrySpecDigest, err := store.EntrySpecDigestFor(int(vEntry.VerifiableTx.Tx.Header.Version))
+	alg, err := schema.ResponseHashAlgorithm(state, vEntry.VerifiableTx.Tx.Header)
 	if err != nil {
 		return nil, err
 	}
 
-	inclusionProof := schema.InclusionProofFromProto(vEntry.InclusionProof)
-	dualProof := schema.DualProofFromProto(vEntry.VerifiableTx.DualProof)
+	entrySpecDigest, err := store.EntrySpecDigestFor(int(vEntry.VerifiableTx.Tx.Header.Version), alg)
+	if err != nil {
+		return nil, err
+	}
 
-	var eh [sha256.Size]byte
+	inclusionProof, err := schema.InclusionProofFromProto(vEntry.InclusionProof)
+	if err != nil {
+		return nil, err
+	}
+	dualProof, err := schema.DualProofFromProto(vEntry.VerifiableTx.DualProof)
+	if err != nil {
+		return nil, err
+	}
+
+	var eh digest.Digest
 
 	var sourceID, targetID uint64
-	var sourceAlh, targetAlh [sha256.Size]byte
+	var sourceAlh, targetAlh digest.Digest
 
 	var vTx uint64
 	var e *store.EntrySpec
@@ -339,17 +364,29 @@ func (c *immuClient) _streamVerifiedGet(ctx context.Context, req *schema.Verifia
 	}
 
 	if state.TxId <= vTx {
-		eh = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader.EH)
+		eh, err = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.TargetTxHeader.EH)
+		if err != nil {
+			return nil, err
+		}
 		sourceID = state.TxId
-		sourceAlh = schema.DigestFromProto(state.TxHash)
+		sourceAlh, err = stateAlh(state)
+		if err != nil {
+			return nil, err
+		}
 		targetID = vTx
 		targetAlh = dualProof.TargetTxHeader.Alh()
 	} else {
-		eh = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.SourceTxHeader.EH)
+		eh, err = schema.DigestFromProto(vEntry.VerifiableTx.DualProof.SourceTxHeader.EH)
+		if err != nil {
+			return nil, err
+		}
 		sourceID = vTx
 		sourceAlh = dualProof.SourceTxHeader.Alh()
 		targetID = state.TxId
-		targetAlh = schema.DigestFromProto(state.TxHash)
+		targetAlh, err = stateAlh(state)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	verifies := store.VerifyInclusion(inclusionProof, entrySpecDigest(e), eh)
@@ -374,7 +411,7 @@ func (c *immuClient) _streamVerifiedGet(ctx context.Context, req *schema.Verifia
 	newState := &schema.ImmutableState{
 		Db:        c.currentDatabase(),
 		TxId:      targetID,
-		TxHash:    targetAlh[:],
+		TxHash:    targetAlh.Bytes(),
 		Signature: vEntry.VerifiableTx.Signature,
 	}
 
