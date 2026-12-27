@@ -22,6 +22,7 @@ import (
 	"os"
 	"path"
 
+	"github.com/codenotary/immudb/embedded/appendable/fileutils"
 	"github.com/rs/xid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -55,7 +56,7 @@ func NewUUIDContext(id xid.ID) uuidContext {
 // in case it exists in the default db directory.
 func getOrSetUUID(dataDir, defaultDbDir string, useExternalIdentifier bool) (xid.ID, error) {
 	fileInDataDir := path.Join(dataDir, IDENTIFIER_FNAME)
-	if fileExists(fileInDataDir) {
+	if hasUUID(fileInDataDir) {
 		return getUUID(fileInDataDir)
 	}
 
@@ -88,7 +89,35 @@ func getUUID(fname string) (xid.ID, error) {
 }
 
 func setUUID(guid xid.ID, fname string) error {
-	return ioutil.WriteFile(fname, guid.Bytes(), 0600)
+	// Write to a temporary file and flush it before giving it its final name, so
+	// that a power loss leaves either no identifier file or a complete one.
+	tmp := fname + ".tmp"
+
+	if err := writeFileSync(tmp, guid.Bytes()); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, fname); err != nil {
+		return err
+	}
+
+	return fileutils.SyncDir(path.Dir(fname))
+}
+
+func writeFileSync(fname string, b []byte) error {
+	f, err := os.OpenFile(fname, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func moveUUIDFile(guid xid.ID, fileInDataDir, fileInDefaultDbDir string) error {
@@ -101,6 +130,18 @@ func moveUUIDFile(guid xid.ID, fileInDataDir, fileInDefaultDbDir string) error {
 	// now, delete the old file once we have new file setup
 	err := os.Remove(fileInDefaultDbDir)
 	return err
+}
+
+// hasUUID checks if the identifier file is there and is not empty. Versions that
+// did not flush the file could leave it empty after a power loss. Such a file
+// holds no identifier, so it is handled as if it did not exist.
+func hasUUID(filename string) bool {
+	info, err := os.Stat(filename)
+	if os.IsNotExist(err) {
+		return false
+	}
+	// any other error is reported when the file is read
+	return err != nil || (!info.IsDir() && info.Size() > 0)
 }
 
 // fileExists checks if a file exists and is not a directory before we

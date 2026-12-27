@@ -80,6 +80,47 @@ func TestMigrateUUID(t *testing.T) {
 	require.Equal(t, id, uuid.UUID)
 }
 
+// A power loss could leave an empty identifier file behind
+func TestEmptyUUIDFile(t *testing.T) {
+	t.Run("a new identifier is created", func(t *testing.T) {
+		dir := t.TempDir()
+		fname := filepath.Join(dir, IDENTIFIER_FNAME)
+		require.NoError(t, os.WriteFile(fname, nil, 0600))
+
+		id, err := getOrSetUUID(dir, filepath.Join(dir, "defaultDb"), false)
+		require.NoError(t, err)
+		require.False(t, id.IsNil())
+
+		again, err := getOrSetUUID(dir, filepath.Join(dir, "defaultDb"), false)
+		require.NoError(t, err)
+		require.Equal(t, id, again)
+		require.NoFileExists(t, fname+".tmp")
+	})
+
+	t.Run("an interrupted migration is completed", func(t *testing.T) {
+		dir := t.TempDir()
+		defaultDbDir := filepath.Join(dir, "defaultDb")
+		require.NoError(t, os.Mkdir(defaultDbDir, os.ModePerm))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, IDENTIFIER_FNAME), nil, 0600))
+
+		x, err := xid.FromString("bs6c1kn1lu5qfesu061g")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(defaultDbDir, IDENTIFIER_FNAME), x.Bytes(), 0600))
+
+		id, err := getOrSetUUID(dir, defaultDbDir, false)
+		require.NoError(t, err)
+		require.Equal(t, x, id)
+	})
+}
+
+func TestCorruptedUUIDFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, IDENTIFIER_FNAME), []byte("short"), 0600))
+
+	_, err := getOrSetUUID(dir, filepath.Join(dir, "defaultDb"), false)
+	require.ErrorIs(t, err, xid.ErrInvalidID)
+}
+
 func TestUUIDContextSetter(t *testing.T) {
 	dir := t.TempDir()
 	id, err := getOrSetUUID(dir, filepath.Join(dir, "defaultDb"), false)
