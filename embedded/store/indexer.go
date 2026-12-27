@@ -19,7 +19,6 @@ package store
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -30,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/tbtree"
 	"github.com/codenotary/immudb/embedded/watchers"
 	"github.com/prometheus/client_golang/prometheus"
@@ -146,7 +146,7 @@ func newIndexer(path string, store *ImmuStore, opts *Options) (*indexer, error) 
 		WithMaxActiveSnapshots(opts.IndexOpts.MaxActiveSnapshots).
 		WithMaxNodeSize(opts.IndexOpts.MaxNodeSize).
 		WithMaxKeySize(opts.MaxKeyLen).
-		WithMaxValueSize(lszSize + offsetSize + sha256.Size + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen). // indexed values
+		WithMaxValueSize(lszSize + offsetSize + store.alg.Size() + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen). // indexed values
 		WithNodesLogMaxOpenedFiles(opts.IndexOpts.NodesLogMaxOpenedFiles).
 		WithHistoryLogMaxOpenedFiles(opts.IndexOpts.HistoryLogMaxOpenedFiles).
 		WithCommitLogMaxOpenedFiles(opts.IndexOpts.CommitLogMaxOpenedFiles).
@@ -176,12 +176,12 @@ func newIndexer(path string, store *ImmuStore, opts *Options) (*indexer, error) 
 		wHub = watchers.New(0, opts.MaxWaitees)
 	}
 
-	tx := NewTx(opts.MaxTxEntries, opts.MaxKeyLen)
+	tx := NewTx(opts.MaxTxEntries, opts.MaxKeyLen, store.alg)
 
 	kvs := make([]*tbtree.KVT, store.maxTxEntries*opts.IndexOpts.MaxBulkSize)
 	for i := range kvs {
 		// vLen + vOff + vHash + txmdLen + txmd + kvmdLen + kvmd
-		elen := lszSize + offsetSize + sha256.Size + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen
+		elen := lszSize + offsetSize + store.alg.Size() + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen
 		kvs[i] = &tbtree.KVT{K: make([]byte, store.maxKeyLen), V: make([]byte, elen)}
 	}
 
@@ -551,8 +551,7 @@ func serializeIndexableEntry(b []byte, txmd []byte, e *TxEntry, kvmd []byte) int
 	binary.BigEndian.PutUint64(b[n:], uint64(e.vOff))
 	n += offsetSize
 
-	copy(b[n:], e.hVal[:])
-	n += sha256.Size
+	n += e.hVal.CopyTo(b[n:])
 
 	binary.BigEndian.PutUint16(b[n:], uint16(txmdLen))
 	n += sszSize
@@ -571,7 +570,7 @@ func serializeIndexableEntry(b []byte, txmd []byte, e *TxEntry, kvmd []byte) int
 	return n
 }
 
-func (idx *indexer) mapKey(key []byte, vLen int, vOff int64, hVal [sha256.Size]byte, mapper EntryMapper) (mappedKey []byte, err error) {
+func (idx *indexer) mapKey(key []byte, vLen int, vOff int64, hVal digest.Digest, mapper EntryMapper) (mappedKey []byte, err error) {
 	if mapper == nil {
 		return key, nil
 	}
@@ -639,7 +638,7 @@ func (idx *indexer) indexSince(txID uint64) error {
 			}
 
 			// vLen + vOff + vHash + txmdLen + txmd + kvmdLen + kvmds
-			var b [lszSize + offsetSize + sha256.Size + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen]byte
+			b := make([]byte, lszSize+offsetSize+e.hVal.Size()+sszSize+maxTxMetadataLen+sszSize+maxKVMetadataLen)
 
 			var kvmd []byte
 
@@ -710,7 +709,7 @@ func (idx *indexer) indexSince(txID uint64) error {
 						return err
 					}
 
-					var b [lszSize + offsetSize + sha256.Size + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen]byte
+					var b [lszSize + offsetSize + digest.MaxSize + sszSize + maxTxMetadataLen + sszSize + maxKVMetadataLen]byte
 
 					n := serializeIndexableEntry(b[:], txmd, prevEntry, kvmd.Bytes())
 

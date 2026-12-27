@@ -18,13 +18,13 @@ package database
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"sort"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/api/protomodel"
@@ -45,13 +45,13 @@ func decodeOffset(offset int64) (byte, int64) {
 func Test_vlogCompactor_Compact(t *testing.T) {
 	entries := []*store.TxEntry{}
 	entries = append(entries,
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(3, 12)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(3, 2)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(2, 1)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(3, 1)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(4, 2)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(1, 3)),
-		store.NewTxEntry(nil, nil, 0, [sha256.Size]byte{0}, encodeOffset(1, 2)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(3, 12)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(3, 2)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(2, 1)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(3, 1)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(4, 2)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(1, 3)),
+		store.NewTxEntry(nil, nil, 0, digest.Digest{}, encodeOffset(1, 2)),
 	)
 	sort.Slice(entries, func(i, j int) bool {
 		v1, o1 := decodeOffset(entries[i].VOff())
@@ -105,7 +105,7 @@ func Test_vlogCompactor_WithMultipleIO(t *testing.T) {
 	require.NoError(t, c.TruncateUptoTx(context.Background(), hdr.ID))
 
 	for i := deletePointTx; i < 20; i++ {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -151,7 +151,7 @@ func Test_vlogCompactor_WithSingleIO(t *testing.T) {
 	require.NoError(t, c.TruncateUptoTx(context.Background(), hdr.ID))
 
 	for i := deletePointTx; i < 20; i++ {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -164,7 +164,7 @@ func Test_vlogCompactor_WithSingleIO(t *testing.T) {
 
 	// ensure earlier transactions are deleted
 	for i := uint64(5); i > 0; i-- {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -222,7 +222,7 @@ func Test_vlogCompactor_WithConcurrentWritersOnSingleIO(t *testing.T) {
 	require.NoError(t, c.TruncateUptoTx(context.Background(), hdr.ID))
 
 	for i := deletePointTx; i <= 30; i++ {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -235,7 +235,7 @@ func Test_vlogCompactor_WithConcurrentWritersOnSingleIO(t *testing.T) {
 
 	// ensure earlier transactions are deleted
 	for i := uint64(5); i > 0; i-- {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -410,7 +410,7 @@ func Test_vlogCompactor_with_sql(t *testing.T) {
 
 	t.Run("succeed reading KV data post truncation", func(t *testing.T) {
 		for _, v := range committedTxPostTruncation {
-			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+			tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 			err := db.st.ReadTx(v.Id, false, tx)
 			require.NoError(t, err)
@@ -459,7 +459,7 @@ func Test_vlogCompactor_without_data(t *testing.T) {
 	require.True(t, hdr.Metadata.HasTruncatedTxID())
 
 	// verify using the ReadTx API that the transaction added for the sql catalog commit has the truncation header
-	ptx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+	ptx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 	err = db.st.ReadTx(expectedCommitTx, false, ptx)
 	require.NoError(t, err)
 	require.True(t, ptx.Header().Metadata.HasTruncatedTxID())

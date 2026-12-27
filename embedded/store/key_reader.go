@@ -18,11 +18,11 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/tbtree"
 )
 
@@ -242,7 +242,7 @@ type ValueRef interface {
 	HC() uint64
 	TxMetadata() *TxMetadata
 	KVMetadata() *KVMetadata
-	HVal() [sha256.Size]byte
+	HVal() digest.Digest
 	Len() uint32
 	VOff() int64
 }
@@ -250,7 +250,7 @@ type ValueRef interface {
 type valueRef struct {
 	tx     uint64
 	hc     uint64 // version
-	hVal   [sha256.Size]byte
+	hVal   digest.Digest
 	vOff   int64
 	valLen uint32
 	txmd   *TxMetadata
@@ -260,7 +260,7 @@ type valueRef struct {
 
 func (st *ImmuStore) valueRefFrom(tx, hc uint64, indexedVal []byte) (ValueRef, error) {
 	// vLen + vOff + vHash
-	const valrLen = lszSize + offsetSize + sha256.Size
+	valrLen := lszSize + offsetSize + st.alg.Size()
 
 	if len(indexedVal) < valrLen {
 		return nil, ErrCorruptedIndex
@@ -274,9 +274,8 @@ func (st *ImmuStore) valueRefFrom(tx, hc uint64, indexedVal []byte) (ValueRef, e
 	vOff := int64(binary.BigEndian.Uint64(indexedVal[i:]))
 	i += offsetSize
 
-	var hVal [sha256.Size]byte
-	copy(hVal[:], indexedVal[i:])
-	i += sha256.Size
+	hVal := st.alg.Load(indexedVal[i:])
+	i += st.alg.Size()
 
 	var txmd *TxMetadata
 	var kvmd *KVMetadata
@@ -380,7 +379,7 @@ func (v *valueRef) KVMetadata() *KVMetadata {
 	return v.kvmd
 }
 
-func (v *valueRef) HVal() [sha256.Size]byte {
+func (v *valueRef) HVal() digest.Digest {
 	return v.hVal
 }
 

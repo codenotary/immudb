@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/codenotary/immudb/embedded/digest"
 )
 
 // OngoingTx (no-thread safe) represents an interactive or incremental transaction with support of RYOW.
@@ -117,7 +119,7 @@ type EntrySpec struct {
 	// hashValue is the hash of the value
 	// if the actual value is truncated. This is
 	// used during replication.
-	HashValue [sha256.Size]byte
+	HashValue digest.Digest
 	// isValueTruncated is true if the value is
 	// truncated. This is used during replication.
 	IsValueTruncated bool
@@ -156,6 +158,7 @@ func newOngoingTx(ctx context.Context, s *ImmuStore, opts *TxOptions) (*OngoingT
 }
 
 type ongoingValRef struct {
+	alg   digest.Algorithm
 	value []byte
 	hc    uint64
 	txmd  *TxMetadata
@@ -182,8 +185,8 @@ func (oref *ongoingValRef) KVMetadata() *KVMetadata {
 	return oref.kvmd
 }
 
-func (oref *ongoingValRef) HVal() [sha256.Size]byte {
-	return sha256.Sum256(oref.value)
+func (oref *ongoingValRef) HVal() digest.Digest {
+	return oref.alg.Sum(oref.value)
 }
 
 func (oref *ongoingValRef) Len() uint32 {
@@ -253,6 +256,7 @@ func (tx *OngoingTx) snap(key []byte) (*Snapshot, error) {
 		}
 
 		return &ongoingValRef{
+			alg:   tx.st.alg,
 			hc:    valRef.HC(),
 			value: entrySpec.Value,
 			txmd:  tx.metadata,
@@ -265,7 +269,7 @@ func (tx *OngoingTx) snap(key []byte) (*Snapshot, error) {
 	return snap, nil
 }
 
-func (tx *OngoingTx) set(key []byte, md *KVMetadata, value []byte, hashValue [sha256.Size]byte, isValueTruncated, isTransient bool) error {
+func (tx *OngoingTx) set(key []byte, md *KVMetadata, value []byte, hashValue digest.Digest, isValueTruncated, isTransient bool) error {
 	if tx.closed {
 		return ErrAlreadyClosed
 	}
@@ -308,7 +312,8 @@ func (tx *OngoingTx) set(key []byte, md *KVMetadata, value []byte, hashValue [sh
 	}
 
 	// vLen=0 + vOff=0 + vHash=0 + txmdLen=0 + kvmdLen=0
-	var indexedValue [lszSize + offsetSize + sha256.Size + sszSize + sszSize]byte
+	var indexedValueBuf [lszSize + offsetSize + digest.MaxSize + sszSize + sszSize]byte
+	indexedValue := indexedValueBuf[:lszSize+offsetSize+tx.st.alg.Size()+sszSize+sszSize]
 
 	tx.st.indexersMux.RLock()
 	indexers := tx.st.indexers
@@ -349,7 +354,7 @@ func (tx *OngoingTx) set(key []byte, md *KVMetadata, value []byte, hashValue [sh
 				return err
 			}
 
-			err = snap.set(targetKey, indexedValue[:])
+			err = snap.set(targetKey, indexedValue)
 			if err != nil {
 				return err
 			}
@@ -408,12 +413,12 @@ func mapKey(key []byte, value []byte, mapper EntryMapper) (mappedKey []byte, err
 }
 
 func (tx *OngoingTx) Set(key []byte, md *KVMetadata, value []byte) error {
-	var hashValue [sha256.Size]byte
+	var hashValue digest.Digest
 	return tx.set(key, md, value, hashValue, false, false)
 }
 
 func (tx *OngoingTx) SetTransient(key []byte, md *KVMetadata, value []byte) error {
-	var hashValue [sha256.Size]byte
+	var hashValue digest.Digest
 	return tx.set(key, md, value, hashValue, false, true)
 }
 

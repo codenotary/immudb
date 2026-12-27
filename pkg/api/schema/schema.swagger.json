@@ -2287,6 +2287,10 @@
         "preallocFiles": {
           "$ref": "#/definitions/schemaNullableBool",
           "title": "Enable file preallocation"
+        },
+        "hashAlgorithm": {
+          "$ref": "#/definitions/schemaNullableString",
+          "title": "Hash algorithm of the database (sha256, sha384 or sha512); set at creation only"
         }
       }
     },

@@ -18,7 +18,6 @@ package replication
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -44,6 +43,7 @@ var ErrReplicaDivergedFromPrimary = errors.New("replica diverged from primary")
 var ErrNoSynchronousReplicationOnPrimary = errors.New("primary is not running with synchronous replication")
 var ErrInvalidReplicationMetadata = errors.New("invalid replication metadata retrieved")
 var ErrPrimaryServerVersionMismatch = errors.New("primary server version does not match")
+var ErrHashAlgorithmMismatch = database.ErrHashAlgorithmMismatch
 
 type prefetchTxEntry struct {
 	data    []byte
@@ -136,7 +136,7 @@ func (txr *TxReplicator) handleError(err error) (terminate bool) {
 		return false
 	}
 
-	if errors.Is(err, ErrAlreadyStopped) || errors.Is(err, ErrReplicaDivergedFromPrimary) || errors.Is(err, ErrPrimaryServerVersionMismatch) {
+	if errors.Is(err, ErrAlreadyStopped) || errors.Is(err, ErrReplicaDivergedFromPrimary) || errors.Is(err, ErrPrimaryServerVersionMismatch) || errors.Is(err, ErrHashAlgorithmMismatch) {
 		return true
 	}
 
@@ -222,7 +222,7 @@ func (txr *TxReplicator) replicationLoop() {
 
 	txr.logger.Infof("Replication for '%s' stopped fetching transaction from '%s'", txr.db.GetName(), txr._primaryDB)
 
-	if errors.Is(err, ErrReplicaDivergedFromPrimary) || errors.Is(err, ErrPrimaryServerVersionMismatch) {
+	if errors.Is(err, ErrReplicaDivergedFromPrimary) || errors.Is(err, ErrPrimaryServerVersionMismatch) || errors.Is(err, ErrHashAlgorithmMismatch) {
 		txr.stopWithErr(err)
 	}
 }
@@ -305,6 +305,12 @@ func (txr *TxReplicator) connect() error {
 		return ErrPrimaryServerVersionMismatch
 	}
 
+	err = txr.checkHashAlgorithm()
+	if err != nil {
+		txr.logger.Errorf("Connection to %s failed: %v", txr.db.GetName(), err)
+		return err
+	}
+
 	txr.logger.Infof("Connection to '%s':'%d' for database '%s' successfully established",
 		txr.opts.primaryHost,
 		txr.opts.primaryPort,
@@ -316,6 +322,26 @@ func (txr *TxReplicator) connect() error {
 	}
 
 	txr.exportTxStreamReceiver = txr.streamSrvFactory.NewMsgReceiver(txr.exportTxStream)
+
+	return nil
+}
+
+// checkHashAlgorithm fails unless the primary uses the replica's hash algorithm, as its txs would not parse otherwise.
+func (txr *TxReplicator) checkHashAlgorithm() error {
+	alg, err := txr.db.HashAlgorithm()
+	if err != nil {
+		return err
+	}
+
+	primaryState, err := txr.client.CurrentState(txr.context)
+	if err != nil {
+		return err
+	}
+
+	if len(primaryState.TxHash) != alg.Size() {
+		return fmt.Errorf("%w: primary database '%s' uses %d-byte digests, replica uses %s",
+			ErrHashAlgorithmMismatch, txr.opts.primaryDatabase, len(primaryState.TxHash), alg)
+	}
 
 	return nil
 }
@@ -426,6 +452,11 @@ func (txr *TxReplicator) fetchNextTx() error {
 			return err
 		}
 
+		if strings.Contains(err.Error(), database.ErrHashAlgorithmMismatch.Error()) {
+			txr.logger.Errorf("replica '%s' and its primary use different hash algorithms: %v", txr.db.GetName(), err)
+			return fmt.Errorf("%w: %v", ErrHashAlgorithmMismatch, err)
+		}
+
 		if strings.Contains(err.Error(), "replica commit state diverged from primary") {
 			txr.logger.Errorf("replica commit state at '%s' diverged from primary's", txr.db.GetName())
 			return ErrReplicaDivergedFromPrimary
@@ -470,17 +501,27 @@ func (txr *TxReplicator) fetchNextTx() error {
 			return ErrNoSynchronousReplicationOnPrimary
 		}
 
-		if len(bMayCommitUpToTxID) != 8 ||
-			len(bmayCommitUpToAlh) != sha256.Size ||
-			len(bCommittedTxID) != 8 {
+		if len(bMayCommitUpToTxID) != 8 || len(bCommittedTxID) != 8 {
 			return ErrInvalidReplicationMetadata
+		}
+
+		mayCommitUpToAlh, err := schema.DigestFromProto(bmayCommitUpToAlh)
+		if err != nil {
+			return ErrInvalidReplicationMetadata
+		}
+
+		alg, err := txr.db.HashAlgorithm()
+		if err != nil {
+			return err
+		}
+
+		if mayCommitUpToAlh.Algorithm() != alg {
+			txr.logger.Errorf("replica '%s' uses %s but its primary sent a %s alh", txr.db.GetName(), alg, mayCommitUpToAlh.Algorithm())
+			return fmt.Errorf("%w: primary uses %s, replica uses %s", ErrHashAlgorithmMismatch, mayCommitUpToAlh.Algorithm(), alg)
 		}
 
 		mayCommitUpToTxID := binary.BigEndian.Uint64(bMayCommitUpToTxID)
 		committedTxID := binary.BigEndian.Uint64(bCommittedTxID)
-
-		var mayCommitUpToAlh [sha256.Size]byte
-		copy(mayCommitUpToAlh[:], bmayCommitUpToAlh)
 
 		txr.metrics.primaryCommittedTxID.Set(float64(committedTxID))
 		txr.metrics.allowCommitUpToTxID.Set(float64(mayCommitUpToTxID))

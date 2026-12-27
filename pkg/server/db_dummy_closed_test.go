@@ -18,9 +18,9 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"testing"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/database"
 	"github.com/stretchr/testify/require"
@@ -152,7 +152,7 @@ func TestDummyClosedDatabase(t *testing.T) {
 	_, err = cdb.ReplicateTx(context.Background(), nil, false, false)
 	require.ErrorIs(t, err, store.ErrAlreadyClosed)
 
-	err = cdb.AllowCommitUpto(1, sha256.Sum256(nil))
+	err = cdb.AllowCommitUpto(1, digest.SHA256.Sum(nil))
 	require.ErrorIs(t, err, store.ErrAlreadyClosed)
 
 	err = cdb.DiscardPrecommittedTxsSince(1)

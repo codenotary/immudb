@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/logger"
 	"github.com/codenotary/immudb/embedded/sql"
 	"github.com/codenotary/immudb/embedded/store"
@@ -284,7 +285,7 @@ func TestDbSynchronousSet(t *testing.T) {
 func TestDbSetGet(t *testing.T) {
 	db := makeDb(t)
 
-	var trustedAlh [sha256.Size]byte
+	var trustedAlh digest.Digest
 	var trustedIndex uint64
 
 	_, err := db.Set(context.Background(), nil)
@@ -299,8 +300,9 @@ func TestDbSetGet(t *testing.T) {
 		require.Equal(t, uint64(i+1), txhdr.Id)
 
 		if i == 0 {
-			alh := schema.TxHeaderFromProto(txhdr).Alh()
-			copy(trustedAlh[:], alh[:])
+			hdr, err := schema.TxHeaderFromProto(txhdr)
+			require.NoError(t, err)
+			trustedAlh = hdr.Alh()
 			trustedIndex = 1
 		}
 
@@ -325,21 +327,23 @@ func TestDbSetGet(t *testing.T) {
 		require.Equal(t, kv.Key, vitem.Entry.Key)
 		require.Equal(t, kv.Value, vitem.Entry.Value)
 
-		inclusionProof := schema.InclusionProofFromProto(vitem.InclusionProof)
-		dualProof := schema.DualProofFromProto(vitem.VerifiableTx.DualProof)
+		inclusionProof, err := schema.InclusionProofFromProto(vitem.InclusionProof)
+		require.NoError(t, err)
+		dualProof, err := schema.DualProofFromProto(vitem.VerifiableTx.DualProof)
+		require.NoError(t, err)
 
-		var eh [sha256.Size]byte
+		var eh digest.Digest
 		var sourceID, targetID uint64
-		var sourceAlh, targetAlh [sha256.Size]byte
+		var sourceAlh, targetAlh digest.Digest
 
 		if trustedIndex <= vitem.Entry.Tx {
-			copy(eh[:], dualProof.TargetTxHeader.Eh[:])
+			eh = dualProof.TargetTxHeader.Eh
 			sourceID = trustedIndex
 			sourceAlh = trustedAlh
 			targetID = vitem.Entry.Tx
 			targetAlh = dualProof.TargetTxHeader.Alh()
 		} else {
-			copy(eh[:], dualProof.SourceTxHeader.Eh[:])
+			eh = dualProof.SourceTxHeader.Eh
 			sourceID = vitem.Entry.Tx
 			sourceAlh = dualProof.SourceTxHeader.Alh()
 			targetID = trustedIndex
@@ -348,7 +352,7 @@ func TestDbSetGet(t *testing.T) {
 
 		entrySpec := EncodeEntrySpec(vitem.Entry.Key, schema.KVMetadataFromProto(vitem.Entry.Metadata), vitem.Entry.Value)
 
-		entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version))
+		entrySpecDigest, err := store.EntrySpecDigestFor(int(txhdr.Version), digest.SHA256)
 		require.NoError(t, err)
 		require.NotNil(t, entrySpecDigest)
 
@@ -2270,7 +2274,7 @@ func Test_database_truncate(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := hdr.Id; i <= 20; i++ {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)
@@ -2283,7 +2287,7 @@ func Test_database_truncate(t *testing.T) {
 
 	// ensure that the earlier txs are truncated
 	for i := uint64(5); i > 0; i-- {
-		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen())
+		tx := store.NewTx(db.st.MaxTxEntries(), db.st.MaxKeyLen(), db.st.HashAlgorithm())
 
 		err = db.st.ReadTx(i, false, tx)
 		require.NoError(t, err)

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/codenotary/immudb/embedded/ahtree"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/embedded/tbtree"
 	"github.com/codenotary/immudb/pkg/api/schema"
@@ -61,6 +62,8 @@ type dbOptions struct {
 	MaxKeyLen      int  `json:"maxKeyLen"`      // permanent
 	MaxValueLen    int  `json:"maxValueLen"`    // permanent
 	MaxTxEntries   int  `json:"maxTxEntries"`   // permanent
+
+	HashAlgorithm string `json:"hashAlgorithm"` // permanent
 
 	ExcludeCommitTime bool `json:"excludeCommitTime"`
 
@@ -149,6 +152,8 @@ func (s *ImmuServer) defaultDBOptions(dbName, userName string) *dbOptions {
 		MaxKeyLen:      store.DefaultMaxKeyLen,
 		MaxValueLen:    DefaultMaxValueLen,
 		MaxTxEntries:   store.DefaultMaxTxEntries,
+
+		HashAlgorithm: s.Options.HashAlgorithm.String(),
 
 		ExcludeCommitTime: false,
 
@@ -270,7 +275,11 @@ func (opts *dbOptions) storeOptions() *store.Options {
 		ahtOpts.WithWriteBufferSize(opts.AHTOptions.WriteBufferSize)
 	}
 
+	// an invalid name is rejected by Validate
+	hashAlgorithm, _ := digest.Parse(opts.HashAlgorithm)
+
 	stOpts := store.DefaultOptions().
+		WithHashAlgorithm(hashAlgorithm).
 		WithEmbeddedValues(opts.EmbeddedValues).
 		WithPreallocFiles(opts.PreallocFiles).
 		WithSynced(opts.synced).
@@ -327,6 +336,7 @@ func (opts *dbOptions) databaseNullableSettings() *schema.DatabaseNullableSettin
 		MaxTxEntries:   &schema.NullableUint32{Value: uint32(opts.MaxTxEntries)},
 		EmbeddedValues: &schema.NullableBool{Value: opts.EmbeddedValues},
 		PreallocFiles:  &schema.NullableBool{Value: opts.PreallocFiles},
+		HashAlgorithm:  &schema.NullableString{Value: opts.HashAlgorithm},
 
 		ExcludeCommitTime: &schema.NullableBool{Value: opts.ExcludeCommitTime},
 
@@ -452,6 +462,11 @@ func (s *ImmuServer) overwriteWith(opts *dbOptions, settings *schema.DatabaseNul
 				"prealloc files", opts.Database)
 		}
 
+		if settings.HashAlgorithm != nil {
+			return fmt.Errorf("%w: %s can not be changed after database creation ('%s')", ErrIllegalArguments,
+				"hash algorithm", opts.Database)
+		}
+
 		if settings.ExcludeCommitTime != nil && settings.ExcludeCommitTime.Value != opts.ExcludeCommitTime {
 			return fmt.Errorf("%w: %s can not be changed after database creation ('%s')", ErrIllegalArguments,
 				"exclude commit time", opts.Database)
@@ -566,6 +581,10 @@ func (s *ImmuServer) overwriteWith(opts *dbOptions, settings *schema.DatabaseNul
 
 	if settings.PreallocFiles != nil {
 		opts.PreallocFiles = settings.PreallocFiles.Value
+	}
+
+	if settings.HashAlgorithm != nil {
+		opts.HashAlgorithm = settings.HashAlgorithm.Value
 	}
 
 	if settings.ExcludeCommitTime != nil {
@@ -804,6 +823,10 @@ func (opts *dbOptions) Validate() error {
 		}
 	}
 
+	if _, err := digest.Parse(opts.HashAlgorithm); err != nil {
+		return fmt.Errorf("%w: invalid hash algorithm for database '%s': %v", ErrIllegalArguments, opts.Database, err)
+	}
+
 	if opts.ReadTxPoolSize <= 0 {
 		return fmt.Errorf(
 			"%w: invalid read tx pool size (%d) for database '%s'",
@@ -876,6 +899,8 @@ func (s *ImmuServer) loadDBOptions(database string, createIfNotExists bool) (*db
 	copy(optionsKey[1:], []byte(database))
 
 	options := s.defaultDBOptions(database, "")
+	// databases whose options predate the hash algorithm setting, or have none, are sha256
+	options.HashAlgorithm = digest.SHA256.String()
 
 	e, err := s.sysDB.Get(context.Background(), &schema.KeyRequest{Key: optionsKey})
 	if errors.Is(err, store.ErrKeyNotFound) && createIfNotExists {
@@ -917,6 +942,7 @@ func (s *ImmuServer) logDBOptions(database string, opts *dbOptions) {
 	s.Logger.Infof("%s.MaxTxEntries: %v", database, opts.MaxTxEntries)
 	s.Logger.Infof("%s.EmbeddedValues: %v", database, opts.EmbeddedValues)
 	s.Logger.Infof("%s.PreallocFiles: %v", database, opts.PreallocFiles)
+	s.Logger.Infof("%s.HashAlgorithm: %v", database, opts.HashAlgorithm)
 	s.Logger.Infof("%s.ExcludeCommitTime: %v", database, opts.ExcludeCommitTime)
 	s.Logger.Infof("%s.MaxActiveTransactions: %v", database, opts.MaxActiveTransactions)
 	s.Logger.Infof("%s.MVCCReadSetLimit: %v", database, opts.MVCCReadSetLimit)

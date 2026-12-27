@@ -527,6 +527,7 @@ DEPRECATED
 | truncationSettings | [TruncationNullableSettings](#immudb.schema.TruncationNullableSettings) |  | Truncation settings |
 | embeddedValues | [NullableBool](#immudb.schema.NullableBool) |  | If set to true, values are stored together with the transaction header (true by default) |
 | preallocFiles | [NullableBool](#immudb.schema.NullableBool) |  | Enable file preallocation |
+| hashAlgorithm | [NullableString](#immudb.schema.NullableString) |  | Hash algorithm of the database (sha256, sha384 or sha512); set at creation only |
 
 
 

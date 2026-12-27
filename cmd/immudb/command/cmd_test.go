@@ -18,12 +18,14 @@ package immudb
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/codenotary/immudb/cmd/helper"
 	"github.com/codenotary/immudb/cmd/immudb/command/immudbcmdtest"
+	"github.com/codenotary/immudb/embedded/digest"
 	"github.com/codenotary/immudb/pkg/server"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -283,4 +285,47 @@ func TestImmudbCommandReplicationFlagsParser(t *testing.T) {
 	_, err = executeCommand(cmd, "--replication-is-replica")
 	require.NoError(t, err)
 	require.True(t, options.ReplicationOptions.IsReplica)
+}
+
+func parseHashAlgorithmFlag(t *testing.T, args ...string) (*server.Options, error) {
+	defer viper.Reset()
+
+	var options *server.Options
+	cmd := &cobra.Command{
+		Use: "immudb",
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			options, err = parseOptions()
+			return err
+		},
+	}
+	cl := Commandline{}
+	cl.setupFlags(cmd, server.DefaultOptions())
+
+	require.NoError(t, viper.BindPFlags(cmd.Flags()))
+	setupDefaults(server.DefaultOptions())
+
+	_, err := executeCommand(cmd, args...)
+	return options, err
+}
+
+func TestImmudbCommandHashAlgorithmFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args     []string
+		expected digest.Algorithm
+	}{
+		{args: nil, expected: digest.SHA256},
+		{args: []string{"--hash-algorithm=sha384"}, expected: digest.SHA384},
+		{args: []string{"--hash-algorithm=sha512"}, expected: digest.SHA512},
+	} {
+		t.Run(fmt.Sprint(tc.args), func(t *testing.T) {
+			options, err := parseHashAlgorithmFlag(t, tc.args...)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, options.HashAlgorithm)
+		})
+	}
+}
+
+func TestImmudbCommandUnknownHashAlgorithm(t *testing.T) {
+	_, err := parseHashAlgorithmFlag(t, "--hash-algorithm=md5")
+	require.ErrorIs(t, err, digest.ErrUnknownAlgorithm)
 }

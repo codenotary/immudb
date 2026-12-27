@@ -16,10 +16,16 @@ limitations under the License.
 
 package ahtree
 
-import "crypto/sha256"
+import (
+	"github.com/codenotary/immudb/embedded/digest"
+)
 
-func VerifyInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf, jRoot [sha256.Size]byte) bool {
+func VerifyInclusion(iproof []digest.Digest, i, j uint64, iLeaf, jRoot digest.Digest) bool {
 	if i > j || i == 0 || (i < j && len(iproof) == 0) {
+		return false
+	}
+
+	if iLeaf.Algorithm() != jRoot.Algorithm() || !allOf(jRoot.Algorithm(), iproof) {
 		return false
 	}
 
@@ -28,25 +34,19 @@ func VerifyInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf, jRoot [sha2
 	return jRoot == ciRoot
 }
 
-func EvalInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf [sha256.Size]byte) [sha256.Size]byte {
+// EvalInclusion hashes with iLeaf's algorithm; callers must check iproof uses the same one.
+func EvalInclusion(iproof []digest.Digest, i, j uint64, iLeaf digest.Digest) digest.Digest {
 	i1 := i - 1
 	j1 := j - 1
 
 	ciRoot := iLeaf
 
-	b := [1 + sha256.Size*2]byte{NodePrefix}
-
-	for _, h := range iproof {
-
+	for k := range iproof {
 		if i1%2 == 0 && i1 != j1 {
-			copy(b[1:], ciRoot[:])
-			copy(b[sha256.Size+1:], h[:])
+			nodeHash(&ciRoot, &ciRoot, &iproof[k])
 		} else {
-			copy(b[1:], h[:])
-			copy(b[sha256.Size+1:], ciRoot[:])
+			nodeHash(&ciRoot, &iproof[k], &ciRoot)
 		}
-
-		ciRoot = sha256.Sum256(b[:])
 
 		i1 >>= 1
 		j1 >>= 1
@@ -55,8 +55,12 @@ func EvalInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf [sha256.Size]b
 	return ciRoot
 }
 
-func VerifyConsistency(cproof [][sha256.Size]byte, i, j uint64, iRoot, jRoot [sha256.Size]byte) bool {
+func VerifyConsistency(cproof []digest.Digest, i, j uint64, iRoot, jRoot digest.Digest) bool {
 	if i > j || i == 0 || (i < j && len(cproof) == 0) {
+		return false
+	}
+
+	if iRoot.Algorithm() != jRoot.Algorithm() || !allOf(jRoot.Algorithm(), cproof) {
 		return false
 	}
 
@@ -69,7 +73,8 @@ func VerifyConsistency(cproof [][sha256.Size]byte, i, j uint64, iRoot, jRoot [sh
 	return iRoot == ciRoot && jRoot == cjRoot
 }
 
-func EvalConsistency(cproof [][sha256.Size]byte, i, j uint64) ([sha256.Size]byte, [sha256.Size]byte) {
+// EvalConsistency hashes with cproof[0]'s algorithm; callers must check the rest uses the same one.
+func EvalConsistency(cproof []digest.Digest, i, j uint64) (digest.Digest, digest.Digest) {
 	fn := i - 1
 	sn := j - 1
 
@@ -80,26 +85,18 @@ func EvalConsistency(cproof [][sha256.Size]byte, i, j uint64) ([sha256.Size]byte
 
 	ciRoot, cjRoot := cproof[0], cproof[0]
 
-	b := [1 + sha256.Size*2]byte{NodePrefix}
-
-	for _, h := range cproof[1:] {
+	for k := range cproof[1:] {
+		h := &cproof[1+k]
 		if fn%2 == 1 || fn == sn {
-			copy(b[1:], h[:])
-
-			copy(b[1+sha256.Size:], ciRoot[:])
-			ciRoot = sha256.Sum256(b[:])
-
-			copy(b[1+sha256.Size:], cjRoot[:])
-			cjRoot = sha256.Sum256(b[:])
+			nodeHash(&ciRoot, h, &ciRoot)
+			nodeHash(&cjRoot, h, &cjRoot)
 
 			for fn%2 == 0 && fn != 0 {
 				fn >>= 1
 				sn >>= 1
 			}
 		} else {
-			copy(b[1:], cjRoot[:])
-			copy(b[1+sha256.Size:], h[:])
-			cjRoot = sha256.Sum256(b[:])
+			nodeHash(&cjRoot, &cjRoot, h)
 		}
 		fn >>= 1
 		sn >>= 1
@@ -108,30 +105,43 @@ func EvalConsistency(cproof [][sha256.Size]byte, i, j uint64) ([sha256.Size]byte
 	return ciRoot, cjRoot
 }
 
-func VerifyLastInclusion(iproof [][sha256.Size]byte, i uint64, leaf, root [sha256.Size]byte) bool {
+func VerifyLastInclusion(iproof []digest.Digest, i uint64, leaf, root digest.Digest) bool {
 	if i == 0 {
+		return false
+	}
+
+	if leaf.Algorithm() != root.Algorithm() || !allOf(root.Algorithm(), iproof) {
 		return false
 	}
 
 	return root == EvalLastInclusion(iproof, i, leaf)
 }
 
-func EvalLastInclusion(iproof [][sha256.Size]byte, i uint64, leaf [sha256.Size]byte) [sha256.Size]byte {
-	i1 := i - 1
-
+// EvalLastInclusion hashes with leaf's algorithm; callers must check iproof uses the same one.
+func EvalLastInclusion(iproof []digest.Digest, i uint64, leaf digest.Digest) digest.Digest {
 	root := leaf
 
-	b := [1 + sha256.Size*2]byte{NodePrefix}
-
-	for _, h := range iproof {
-
-		copy(b[1:], h[:])
-		copy(b[sha256.Size+1:], root[:])
-
-		root = sha256.Sum256(b[:])
-
-		i1 >>= 1
+	for k := range iproof {
+		nodeHash(&root, &iproof[k], &root)
 	}
 
 	return root
+}
+
+func allOf(alg digest.Algorithm, ds []digest.Digest) bool {
+	for _, d := range ds {
+		if d.Algorithm() != alg {
+			return false
+		}
+	}
+	return true
+}
+
+// nodeHash hashes with l's algorithm.
+func nodeHash(dst, l, r *digest.Digest) {
+	var b [1 + 2*digest.MaxSize]byte
+	b[0] = NodePrefix
+	n := l.CopyTo(b[1:])
+	n += r.CopyTo(b[1+n:])
+	l.Algorithm().SumInto(dst, b[:1+n])
 }

@@ -1507,9 +1507,18 @@ func (s *ImmuServer) GetDatabaseSettingsV2(ctx context.Context, _ *schema.Databa
 		return nil, err
 	}
 
+	settings := dbOpts.databaseNullableSettings()
+
+	// the store keeps the algorithm it was created with, whatever the options say now
+	hashAlgorithm, err := db.HashAlgorithm()
+	if err != nil {
+		return nil, err
+	}
+	settings.HashAlgorithm = &schema.NullableString{Value: hashAlgorithm.String()}
+
 	return &schema.DatabaseSettingsResponse{
 		Database: db.GetName(),
-		Settings: dbOpts.databaseNullableSettings(),
+		Settings: settings,
 	}, nil
 }
 
