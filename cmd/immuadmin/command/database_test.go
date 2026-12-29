@@ -1,5 +1,20 @@
 package immuadmin
 
+import (
+	"testing"
+
+	"github.com/codenotary/immudb/pkg/api/schema"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDatabaseNullableSettingsStrReadTxPoolSize(t *testing.T) {
+	str := databaseNullableSettingsStr(&schema.DatabaseNullableSettings{
+		MaxConcurrency: &schema.NullableUint32{Value: 10},
+		ReadTxPoolSize: &schema.NullableUint32{Value: 20},
+	})
+	require.Equal(t, "max-commit-concurrency: 10, read-tx-pool-size: 20", str)
+}
+
 /*
 func TestDatabaseList(t *testing.T) {
 	options := server.DefaultOptions().WithAuth(true)
