@@ -16,10 +16,20 @@ limitations under the License.
 
 package ahtree
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+	"math/bits"
+)
+
+// inclusionProofLen returns the exact number of terms that prove leaf i in the tree of size j (1 <= i <= j).
+func inclusionProofLen(i, j uint64) int {
+	// one sibling per level until both paths meet, then only left siblings
+	h := bits.Len64((i - 1) ^ (j - 1))
+	return h + bits.OnesCount64((j-1)>>h)
+}
 
 func VerifyInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf, jRoot [sha256.Size]byte) bool {
-	if i > j || i == 0 || (i < j && len(iproof) == 0) {
+	if i > j || i == 0 || len(iproof) != inclusionProofLen(i, j) {
 		return false
 	}
 
@@ -56,12 +66,18 @@ func EvalInclusion(iproof [][sha256.Size]byte, i, j uint64, iLeaf [sha256.Size]b
 }
 
 func VerifyConsistency(cproof [][sha256.Size]byte, i, j uint64, iRoot, jRoot [sha256.Size]byte) bool {
-	if i > j || i == 0 || (i < j && len(cproof) == 0) {
+	if i > j || i == 0 {
 		return false
 	}
 
-	if i == j && len(cproof) == 0 {
+	if i == j {
 		return iRoot == jRoot
+	}
+
+	// the first term is the largest complete subtree ending at leaf i, the rest is its path to the root
+	h := bits.TrailingZeros64(i)
+	if len(cproof) != 1+inclusionProofLen((i-1)>>h+1, (j-1)>>h+1) {
+		return false
 	}
 
 	ciRoot, cjRoot := EvalConsistency(cproof, i, j)
@@ -109,7 +125,7 @@ func EvalConsistency(cproof [][sha256.Size]byte, i, j uint64) ([sha256.Size]byte
 }
 
 func VerifyLastInclusion(iproof [][sha256.Size]byte, i uint64, leaf, root [sha256.Size]byte) bool {
-	if i == 0 {
+	if i == 0 || len(iproof) != inclusionProofLen(i, i) {
 		return false
 	}
 

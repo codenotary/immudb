@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/codenotary/immudb/embedded/ahtree"
 	"github.com/codenotary/immudb/pkg/fs"
 	"github.com/stretchr/testify/require"
 )
@@ -190,4 +191,46 @@ func TestVerifyDualProofWithAdditionalLinearInclusionProof(t *testing.T) {
 		}
 	})
 
+}
+
+func TestVerifyDualProofRejectsForgedTxWithOverlongProofs(t *testing.T) {
+	type H = [sha256.Size]byte
+	node := func(l, r H) H {
+		b := []byte{ahtree.NodePrefix}
+		b = append(b, l[:]...)
+		b = append(b, r[:]...)
+		return sha256.Sum256(b)
+	}
+	hdr := func(id uint64, prev H, bl uint64, root H, eh byte) *TxHeader {
+		return &TxHeader{ID: id, Ts: int64(id), Version: 1, NEntries: 1, PrevAlh: prev, BlTxID: bl, BlRoot: root, Eh: H{eh}}
+	}
+	h1 := hdr(1, sha256.Sum256(nil), 0, H{}, 1)
+	l1 := leafFor(h1.Alh())
+	h2 := hdr(2, h1.Alh(), 1, l1, 2)
+	l2 := leafFor(h2.Alh())
+	A := node(l1, l2)
+	h3 := hdr(3, h2.Alh(), 2, A, 3)
+	f3 := hdr(3, h2.Alh(), 2, A, 99)
+	L3, F3 := leafFor(h3.Alh()), leafFor(f3.Alh())
+	h4 := hdr(4, h3.Alh(), 3, node(A, L3), 4)
+	L4 := leafFor(h4.Alh())
+	sub := node(L3, node(F3, L4))
+	h5 := hdr(5, h4.Alh(), 4, node(A, sub), 5)
+	verifies := func(src *TxHeader, inc, last []H) bool {
+		return VerifyDualProof(&DualProof{
+			SourceTxHeader: src, TargetTxHeader: h5,
+			InclusionProof:     inc,
+			ConsistencyProof:   []H{A, sub},
+			TargetBlTxAlh:      h4.Alh(),
+			LastInclusionProof: last,
+			LinearProof:        &LinearProof{SourceTxID: 4, TargetTxID: 5, Terms: []H{h4.Alh(), h5.innerHash()}},
+		}, 3, 5, src.Alh(), h5.Alh())
+	}
+
+	overlongLast := []H{F3, L3, A}
+	require.False(t, verifies(h3, []H{node(F3, L4), A}, overlongLast))
+	require.False(t, verifies(f3, []H{L4, L3, A}, overlongLast))
+
+	// the overlong inclusion proof alone must be enough to reject the forged transaction
+	require.False(t, ahtree.VerifyInclusion([]H{L4, L3, A}, 3, 4, F3, h5.BlRoot))
 }
