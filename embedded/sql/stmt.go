@@ -7476,6 +7476,150 @@ func (bexp *BinBoolExp) String() string {
 	return fmt.Sprintf("(%s %s %s)", bexp.left.String(), LogicOperatorToString(bexp.op), bexp.right.String())
 }
 
+// bindOuterRow returns stmt with the WHERE and HAVING references to the
+// enclosing query replaced by their values in the outer row. Names are looked
+// up in the subquery's own FROM clause first, so a column (or table alias)
+// present in both queries always refers to the subquery's one.
+func (stmt *SelectStmt) bindOuterRow(tx *SQLTx, params map[string]interface{}, row *Row, implicitTable string) (*SelectStmt, error) {
+	if row == nil {
+		return stmt, nil
+	}
+
+	var selectors []Selector
+	if stmt.where != nil {
+		selectors = append(selectors, stmt.where.selectors()...)
+	}
+	if stmt.having != nil {
+		selectors = append(selectors, stmt.having.selectors()...)
+	}
+
+	outerValues := make(map[string]TypedValue)
+	for _, sel := range selectors {
+		if jsonSel, ok := sel.(*JSONSelector); ok {
+			// rows hold the whole JSON column, not its fields
+			sel = jsonSel.ColSelector
+		}
+
+		aggFn, table, col := sel.resolve("")
+		if aggFn != "" {
+			continue
+		}
+
+		v, ok := row.ValuesBySelector[EncodeSelector(sel.resolve(implicitTable))]
+		if !ok {
+			continue
+		}
+
+		inner, err := stmt.fromDefines(tx, params, table, col)
+		if err != nil {
+			return nil, err
+		}
+		if !inner {
+			outerValues[EncodeSelector("", table, col)] = v
+		}
+	}
+
+	if len(outerValues) == 0 {
+		return stmt, nil
+	}
+
+	outerRow := &Row{ValuesBySelector: outerValues}
+
+	bound := *stmt
+	if stmt.where != nil {
+		bound.where = stmt.where.reduceSelectors(outerRow, "")
+	}
+	if stmt.having != nil {
+		bound.having = stmt.having.reduceSelectors(outerRow, "")
+	}
+	return &bound, nil
+}
+
+// fromDefines reports whether table.col, or just col when table is empty,
+// refers to one of the data sources in the FROM clause of stmt.
+func (stmt *SelectStmt) fromDefines(tx *SQLTx, params map[string]interface{}, table, col string) (bool, error) {
+	sources := []DataSource{stmt.ds}
+	for _, j := range stmt.joins {
+		sources = append(sources, j.ds)
+	}
+
+	for _, ds := range sources {
+		if table != "" {
+			if ds.Alias() == table {
+				return true, nil
+			}
+			continue
+		}
+
+		found, err := dataSourceHasColumn(tx, params, ds, col)
+		if found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+// dataSourceHasColumn runs for every outer row, so it reads the names from the
+// catalog or the statement and resolves ds only when neither has them.
+func dataSourceHasColumn(tx *SQLTx, params map[string]interface{}, ds DataSource, col string) (bool, error) {
+	switch s := ds.(type) {
+	case *tableRef:
+		if table, err := s.referencedTable(tx); err == nil {
+			_, err = table.GetColumnByName(col)
+			return err == nil || (s.history && col == revCol) || (s.diff && col == diffActionCol), nil
+		}
+	case *SelectStmt:
+		if len(s.targets) == 0 { // SELECT *
+			return s.fromDefines(tx, params, "", col)
+		}
+		for i, t := range s.targets {
+			if t.columnName(i) == col {
+				return true, nil
+			}
+		}
+		return false, nil
+	case *UnionStmt:
+		return dataSourceHasColumn(tx, params, s.left, col)
+	case *ExceptStmt:
+		return dataSourceHasColumn(tx, params, s.left, col)
+	case *IntersectStmt:
+		return dataSourceHasColumn(tx, params, s.left, col)
+	}
+
+	ctx := tx.tx.Context()
+
+	reader, err := ds.Resolve(ctx, tx, params, nil)
+	if err != nil {
+		return false, err
+	}
+	defer reader.Close()
+
+	cols, err := reader.Columns(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	for _, c := range cols {
+		if c.Column == col {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// columnName returns the name of the i-th output column, as projectedRowReader does.
+func (t TargetEntry) columnName(i int) string {
+	if t.As != "" {
+		return t.As
+	}
+	if s, ok := t.Exp.(Selector); ok {
+		if aggFn, _, col := s.resolve(""); aggFn == "" && col != "" {
+			return col
+		}
+	}
+	return fmt.Sprintf("col%d", i)
+}
+
 type ExistsBoolExp struct {
 	q DataSource
 }
@@ -7500,18 +7644,13 @@ func (bexp *ExistsBoolExp) reduce(tx *SQLTx, row *Row, implicitTable string) (Ty
 		return nil, fmt.Errorf("'EXISTS' clause: %w", ErrNoSupported)
 	}
 
-	// For correlated subqueries, reduce the inner query's selectors using the outer row
 	ds := bexp.q
-	if row != nil {
-		if sel, ok := ds.(*SelectStmt); ok && sel.where != nil {
-			ds = &SelectStmt{
-				ds:      sel.ds,
-				targets: sel.targets,
-				where:   sel.where.reduceSelectors(row, implicitTable),
-				joins:   sel.joins,
-				indexOn: sel.indexOn,
-			}
+	if sel, ok := ds.(*SelectStmt); ok {
+		q, err := sel.bindOuterRow(tx, nil, row, implicitTable)
+		if err != nil {
+			return nil, fmt.Errorf("error in 'EXISTS' clause: %w", err)
 		}
+		ds = q
 	}
 
 	reader, err := ds.Resolve(tx.tx.Context(), tx, nil, nil)
@@ -7602,16 +7741,9 @@ func (bexp *InSubQueryExp) reduce(tx *SQLTx, row *Row, implicitTable string) (Ty
 		return nil, fmt.Errorf("error evaluating 'IN' clause: %w", err)
 	}
 
-	// For correlated subqueries, reduce the inner query's selectors using the outer row
-	q := bexp.q
-	if row != nil && q.where != nil {
-		q = &SelectStmt{
-			ds:      q.ds,
-			targets: q.targets,
-			where:   q.where.reduceSelectors(row, implicitTable),
-			joins:   q.joins,
-			indexOn: q.indexOn,
-		}
+	q, err := bexp.q.bindOuterRow(tx, nil, row, implicitTable)
+	if err != nil {
+		return nil, fmt.Errorf("error in 'IN' subquery: %w", err)
 	}
 
 	reader, err := q.Resolve(tx.tx.Context(), tx, nil, nil)
