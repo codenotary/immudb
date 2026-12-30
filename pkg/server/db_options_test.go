@@ -17,12 +17,15 @@ limitations under the License.
 package server
 
 import (
+	"context"
 	"testing"
 
 	"github.com/codenotary/immudb/embedded/store"
 	"github.com/codenotary/immudb/pkg/api/schema"
+	"github.com/codenotary/immudb/pkg/auth"
 	"github.com/codenotary/immudb/pkg/replication"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/metadata"
 )
 
 func TestDefaultOptions(t *testing.T) {
@@ -179,4 +182,63 @@ func TestValidateRejectsZeroTruncationFrequencyWithRetention(t *testing.T) {
 
 	opts.RetentionPeriod = 0
 	require.NoError(t, opts.Validate())
+}
+
+func TestUpdateDatabaseReplicationTargetRequiresPassword(t *testing.T) {
+	s, closer := testServer(DefaultOptions().WithDir(t.TempDir()))
+	defer closer()
+
+	require.NoError(t, s.Initialize())
+
+	login, err := s.Login(context.Background(), &schema.LoginRequest{
+		User:     []byte(auth.SysAdminUsername),
+		Password: []byte(auth.SysAdminPassword),
+	})
+	require.NoError(t, err)
+
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", login.Token))
+
+	str := func(v string) *schema.NullableString { return &schema.NullableString{Value: v} }
+	port := func(v uint32) *schema.NullableUint32 { return &schema.NullableUint32{Value: v} }
+
+	_, err = s.CreateDatabaseV2(ctx, &schema.CreateDatabaseRequest{
+		Name: "db1",
+		Settings: &schema.DatabaseNullableSettings{ReplicationSettings: &schema.ReplicationNullableSettings{
+			Replica:         &schema.NullableBool{Value: true},
+			PrimaryDatabase: str("db1"),
+			PrimaryHost:     str("127.0.0.1"),
+			PrimaryPort:     port(1),
+			PrimaryUsername: str("replicator"),
+			PrimaryPassword: str("primary-pwd"),
+		}},
+	})
+	require.NoError(t, err)
+
+	update := func(rs *schema.ReplicationNullableSettings) error {
+		_, err := s.UpdateDatabaseV2(ctx, &schema.UpdateDatabaseRequest{
+			Database: "db1",
+			Settings: &schema.DatabaseNullableSettings{ReplicationSettings: rs},
+		})
+		return err
+	}
+
+	replicator := s.replicators["db1"]
+	require.NotNil(t, replicator)
+
+	for _, rs := range []*schema.ReplicationNullableSettings{
+		{PrimaryHost: str("localhost")},
+		{PrimaryPort: port(2)},
+	} {
+		require.ErrorIs(t, update(rs), ErrIllegalArguments)
+		require.Same(t, replicator, s.replicators["db1"], "a refused update must not interrupt replication")
+
+		opts, err := s.loadDBOptions("db1", false)
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1", opts.PrimaryHost)
+		require.Equal(t, 1, opts.PrimaryPort)
+	}
+
+	require.NoError(t, update(&schema.ReplicationNullableSettings{PrimaryHost: str("127.0.0.1"), PrimaryPort: port(1)}))
+	require.NoError(t, update(&schema.ReplicationNullableSettings{PrimaryPort: port(2), PrimaryPassword: str("new-pwd")}))
+	require.NoError(t, update(&schema.ReplicationNullableSettings{Replica: &schema.NullableBool{Value: false}, PrimaryHost: str(""), PrimaryPort: port(0)}))
 }

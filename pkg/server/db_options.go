@@ -478,6 +478,16 @@ func (s *ImmuServer) overwriteWith(opts *dbOptions, settings *schema.DatabaseNul
 		if rs.Replica != nil {
 			opts.Replica = rs.Replica.Value
 		}
+
+		targetChanged := (rs.PrimaryHost != nil && rs.PrimaryHost.Value != opts.PrimaryHost) ||
+			(rs.PrimaryPort != nil && int(rs.PrimaryPort.Value) != opts.PrimaryPort)
+
+		// the stored password must never be sent to an address its owner did not choose
+		if opts.Replica && opts.PrimaryPassword != "" && rs.PrimaryPassword == nil && targetChanged {
+			return fmt.Errorf("%w: the primary password is required to change the primary host or port ('%s')",
+				ErrIllegalArguments, opts.Database)
+		}
+
 		if rs.SyncReplication != nil {
 			opts.SyncReplication = rs.SyncReplication.Value
 		}

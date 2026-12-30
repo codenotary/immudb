@@ -1394,6 +1394,11 @@ func (s *ImmuServer) UpdateDatabaseV2(ctx context.Context, req *schema.UpdateDat
 		return nil, err
 	}
 
+	err = s.overwriteWith(dbOpts, req.Settings, true)
+	if err != nil {
+		return nil, err
+	}
+
 	if req.Settings.ReplicationSettings != nil && !db.IsClosed() {
 		err = s.stopReplicationFor(req.Database)
 		if err != nil && err != ErrReplicationNotInProgress {
@@ -1406,11 +1411,6 @@ func (s *ImmuServer) UpdateDatabaseV2(ctx context.Context, req *schema.UpdateDat
 		if err != nil && err != ErrTruncatorNotInProgress {
 			return nil, fmt.Errorf("%w: while stopping truncation", err)
 		}
-	}
-
-	err = s.overwriteWith(dbOpts, req.Settings, true)
-	if err != nil {
-		return nil, err
 	}
 
 	dbOpts.UpdatedBy = user.Username
