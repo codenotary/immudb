@@ -881,7 +881,7 @@ func databaseNullableSettingsStr(settings *schema.DatabaseNullableSettings) stri
 	}
 
 	if settings.ReadTxPoolSize != nil {
-		propertiesStr = append(propertiesStr, fmt.Sprintf("read-tx-pool-size: %d", settings.GetMaxConcurrency().GetValue()))
+		propertiesStr = append(propertiesStr, fmt.Sprintf("read-tx-pool-size: %d", settings.GetReadTxPoolSize().GetValue()))
 	}
 
 	if settings.Autoload != nil {
