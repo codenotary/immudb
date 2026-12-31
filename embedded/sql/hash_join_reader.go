@@ -176,50 +176,56 @@ func extractEquiJoinPairs(reduced ValueExp) (outerVals []TypedValue, innerSels [
 	return nil, nil, false
 }
 
-// extractEquiJoinPlan splits a (reduced) join condition into equi-pairs and
-// an inner-only residual filter. innerAlias is the inner table's alias.
+// extractEquiJoinPlan splits a join condition into equi-pairs, an inner-only
+// residual filter and a filter for the current outer row. reduced is cond
+// after reduceSelectors, which keeps its AND structure. innerAlias is the
+// inner table's alias.
 //
 // A leaf is classified as:
 //   - equi-pair: CmpBoolExp(op=EQ) where one side is a TypedValue (reduced
 //     outer ref) and the other is *ColSelector (inner col).
 //   - inner-only: contains only ColSelector references whose explicit table
 //     == innerAlias, plus TypedValues / Params. Stable across outer rows.
+//   - mixed: inner-only after reduceSelectors, but not in cond, so it holds
+//     values of the current outer row.
 //   - anything else: returns ok=false (e.g. mixed-table non-equi, outer-only
 //     post-reduce, subquery, EXISTS).
 //
 // Returns (outerVals, innerSels) for the equi-pairs (parallel slices) and
-// innerResidual as the AND of inner-only conjuncts (or nil). ok=false when
-// the cond cannot be cleanly classified — caller falls back to slow path.
-func extractEquiJoinPlan(reduced ValueExp, innerAlias string) (
+// innerResidual and rowFilter as the AND of inner-only and mixed conjuncts
+// respectively (or nil). ok=false when the cond cannot be cleanly classified — caller falls back to slow path.
+func extractEquiJoinPlan(cond, reduced ValueExp, innerAlias string) (
 	outerVals []TypedValue,
 	innerSels []string,
 	innerResidual ValueExp,
+	rowFilter ValueExp,
 	ok bool,
 ) {
-	var residuals []ValueExp
-	if !extractEquiJoinPlanRec(reduced, innerAlias, &outerVals, &innerSels, &residuals) {
-		return nil, nil, nil, false
+	var residuals, mixed []ValueExp
+	if !extractEquiJoinPlanRec(cond, reduced, innerAlias, &outerVals, &innerSels, &residuals, &mixed) {
+		return nil, nil, nil, nil, false
 	}
 	if len(outerVals) == 0 {
-		return nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	innerResidual = andConjuncts(residuals)
-	return outerVals, innerSels, innerResidual, true
+	return outerVals, innerSels, andConjuncts(residuals), andConjuncts(mixed), true
 }
 
 func extractEquiJoinPlanRec(
-	e ValueExp,
+	cond, reduced ValueExp,
 	innerAlias string,
 	outerVals *[]TypedValue,
 	innerSels *[]string,
-	residuals *[]ValueExp,
+	residuals, mixed *[]ValueExp,
 ) bool {
-	if be, ok := e.(*BinBoolExp); ok && be.op == And {
-		return extractEquiJoinPlanRec(be.left, innerAlias, outerVals, innerSels, residuals) &&
-			extractEquiJoinPlanRec(be.right, innerAlias, outerVals, innerSels, residuals)
+	if be, ok := cond.(*BinBoolExp); ok && be.op == And {
+		rbe, ok := reduced.(*BinBoolExp)
+		return ok &&
+			extractEquiJoinPlanRec(be.left, rbe.left, innerAlias, outerVals, innerSels, residuals, mixed) &&
+			extractEquiJoinPlanRec(be.right, rbe.right, innerAlias, outerVals, innerSels, residuals, mixed)
 	}
 
-	if cmp, ok := e.(*CmpBoolExp); ok && cmp.op == EQ {
+	if cmp, ok := reduced.(*CmpBoolExp); ok && cmp.op == EQ {
 		if ov, is, pairOk := extractSingleEquiPair(cmp); pairOk {
 			*outerVals = append(*outerVals, ov)
 			*innerSels = append(*innerSels, is)
@@ -227,33 +233,38 @@ func extractEquiJoinPlanRec(
 		}
 	}
 
-	tables, hasUnqualified, safe := collectColTables(e)
-	if !safe || hasUnqualified {
+	if !isInnerOnly(reduced, innerAlias) {
 		return false
 	}
-	if len(tables) == 1 {
-		for t := range tables {
-			if t == innerAlias {
-				*residuals = append(*residuals, e)
-				return true
-			}
-		}
+	if isInnerOnly(cond, innerAlias) {
+		*residuals = append(*residuals, reduced)
+	} else {
+		*mixed = append(*mixed, reduced)
 	}
+	return true
+}
 
-	return false
+func isInnerOnly(e ValueExp, innerAlias string) bool {
+	tables, hasUnqualified, safe := collectColTables(e)
+	if !safe || hasUnqualified || len(tables) != 1 {
+		return false
+	}
+	_, ok := tables[innerAlias]
+	return ok
 }
 
 // extractSingleEquiPair extracts a single (outerVal, innerSel) pair from a
 // CmpBoolExp with op == EQ where exactly one side is a concrete TypedValue
 // (the reduced outer column) and the other is a *ColSelector (inner column).
+// The column must have a table, as the rows of the hash table are keyed by it.
 func extractSingleEquiPair(cmp *CmpBoolExp) (outerVal TypedValue, innerSel string, ok bool) {
 	if lv, isTV := cmp.left.(TypedValue); isTV {
-		if rsel, isSel := cmp.right.(*ColSelector); isSel {
+		if rsel, isSel := cmp.right.(*ColSelector); isSel && rsel.table != "" {
 			return lv, rsel.Selector(), true
 		}
 	}
 	if rv, isTV := cmp.right.(TypedValue); isTV {
-		if lsel, isSel := cmp.left.(*ColSelector); isSel {
+		if lsel, isSel := cmp.left.(*ColSelector); isSel && lsel.table != "" {
 			return rv, lsel.Selector(), true
 		}
 	}

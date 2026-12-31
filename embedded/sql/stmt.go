@@ -3674,6 +3674,11 @@ func (ce *CaseWhenExp) coerceToResType(v TypedValue) (TypedValue, error) {
 }
 
 func (ce *CaseWhenExp) reduceSelectors(row *Row, implicitTable string) ValueExp {
+	var exp ValueExp
+	if ce.exp != nil {
+		exp = ce.exp.reduceSelectors(row, implicitTable)
+	}
+
 	whenThen := make([]whenThenClause, len(ce.whenThen))
 	for i, wt := range ce.whenThen {
 		whenValue := wt.when.reduceSelectors(row, implicitTable)
@@ -3685,12 +3690,14 @@ func (ce *CaseWhenExp) reduceSelectors(row *Row, implicitTable string) ValueExp 
 
 	if ce.elseExp == nil {
 		return &CaseWhenExp{
+			exp:      exp,
 			whenThen: whenThen,
 			resType:  ce.resType,
 		}
 	}
 
 	return &CaseWhenExp{
+		exp:      exp,
 		whenThen: whenThen,
 		elseExp:  ce.elseExp.reduceSelectors(row, implicitTable),
 		resType:  ce.resType,
@@ -7783,6 +7790,7 @@ func (bexp *InListExp) reduceSelectors(row *Row, implicitTable string) ValueExp 
 
 	return &InListExp{
 		val:    bexp.val.reduceSelectors(row, implicitTable),
+		notIn:  bexp.notIn,
 		values: values,
 	}
 }
