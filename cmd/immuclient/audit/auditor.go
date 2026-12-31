@@ -18,7 +18,7 @@ package audit
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"errors"
 	"fmt"
 	"os"
@@ -109,7 +109,7 @@ func (cAgent *auditAgent) InitAgent() (AuditAgent, error) {
 		"%s:%d",
 		viper.GetString("audit-monitoring-host"), viper.GetInt("audit-monitoring-port"))
 
-	var pk *ecdsa.PublicKey
+	var pk crypto.PublicKey
 	if cliOpts.ServerSigningPubKey != "" {
 		pk, err = signer.ParsePublicKeyFile(cliOpts.ServerSigningPubKey)
 		if err != nil {

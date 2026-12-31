@@ -42,7 +42,8 @@ func Options() *client.Options {
 		WithAddress(address).
 		WithAuth(true).
 		WithTokenFileName(tokenFileName).
-		WithMTLs(mtls)
+		WithMTLs(mtls).
+		WithTLSKeyExchange(viper.GetString("tls-key-exchange"))
 	if mtls {
 		// todo https://golang.org/src/crypto/x509/root_linux.go
 		options.MTLsOptions = client.DefaultMTLsOptions().
@@ -68,6 +69,7 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 			client.AdminTokenFileSuffix))
 	cmd.PersistentFlags().StringVar(&cl.config.CfgFn, "config", "", "config file (default path is configs or $HOME; default filename is immuadmin.toml)")
 	cmd.PersistentFlags().BoolP("mtls", "m", client.DefaultOptions().MTLs, "enable mutual tls")
+	cmd.PersistentFlags().String("tls-key-exchange", "default", "TLS key exchange used with mtls: default or mlkem1024")
 	cmd.PersistentFlags().String("servername", client.DefaultMTLsOptions().Servername, "used to verify the hostname on the returned certificates")
 	cmd.PersistentFlags().String("certificate", client.DefaultMTLsOptions().Certificate, "server certificate file path")
 	cmd.PersistentFlags().String("pkey", client.DefaultMTLsOptions().Pkey, "server private key path")
@@ -82,6 +84,9 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 		return err
 	}
 	if err := viper.BindPFlag("mtls", cmd.PersistentFlags().Lookup("mtls")); err != nil {
+		return err
+	}
+	if err := viper.BindPFlag("tls-key-exchange", cmd.PersistentFlags().Lookup("tls-key-exchange")); err != nil {
 		return err
 	}
 	if err := viper.BindPFlag("servername", cmd.PersistentFlags().Lookup("servername")); err != nil {
@@ -100,6 +105,7 @@ func (cl *commandline) configureFlags(cmd *cobra.Command) error {
 	viper.SetDefault("immudb-address", client.DefaultOptions().Address)
 	viper.SetDefault("tokenfile", client.DefaultOptions().TokenFileName+client.AdminTokenFileSuffix)
 	viper.SetDefault("mtls", client.DefaultOptions().MTLs)
+	viper.SetDefault("tls-key-exchange", "default")
 	viper.SetDefault("servername", client.DefaultMTLsOptions().Servername)
 	viper.SetDefault("certificate", client.DefaultMTLsOptions().Certificate)
 	viper.SetDefault("pkey", client.DefaultMTLsOptions().Pkey)

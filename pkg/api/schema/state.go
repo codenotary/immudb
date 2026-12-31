@@ -17,7 +17,7 @@ limitations under the License.
 package schema
 
 import (
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -44,7 +44,7 @@ func (state *ImmutableState) ToBytes() []byte {
 }
 
 // CheckSignature
-func (state *ImmutableState) CheckSignature(key *ecdsa.PublicKey) error {
+func (state *ImmutableState) CheckSignature(key crypto.PublicKey) error {
 	if state.Signature == nil {
 		return errors.New("no signature provided")
 	}

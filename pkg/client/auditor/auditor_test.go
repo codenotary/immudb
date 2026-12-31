@@ -18,7 +18,7 @@ package auditor
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"errors"
 	"fmt"
 	"io/ioutil"
@@ -317,7 +317,7 @@ func TestDefaultAuditorRunOnDbWithInvalidSignatureFromState(t *testing.T) {
 	testDefaultAuditorRunOnDbWithInvalidSignature(t, nil, true)
 }
 
-func testDefaultAuditorRunOnDbWithInvalidSignature(t *testing.T, pk *ecdsa.PublicKey, withSignedState bool) {
+func testDefaultAuditorRunOnDbWithInvalidSignature(t *testing.T, pk crypto.PublicKey, withSignedState bool) {
 	defer os.RemoveAll(dirname)
 
 	serviceClient := &clienttest.ImmuServiceClientMock{}

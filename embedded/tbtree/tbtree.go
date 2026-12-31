@@ -522,7 +522,7 @@ func discardSnapshots(path string, snapIDs []uint64, appRemove AppRemoveFunc, lo
 
 		_ = os.Remove(filepath.Join(path, tsFile))
 
-		logger.Infof("snapshot with id=%d at '%s' has been discarded, %d", snapID, path)
+		logger.Infof("snapshot with id=%d at '%s' has been discarded", snapID, path)
 	}
 
 	return nil
@@ -1159,7 +1159,7 @@ func (aw *appendableWriter) Write(b []byte) (int, error) {
 }
 
 func (t *TBtree) wrapNwarn(formattedMessage string, args ...interface{}) error {
-	t.logger.Warningf(formattedMessage, args)
+	t.logger.Warningf(formattedMessage, args...)
 	return fmt.Errorf(formattedMessage, args...)
 }
 
