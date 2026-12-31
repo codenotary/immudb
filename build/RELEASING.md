@@ -132,6 +132,7 @@ Following binaries are validated automatically in github actions:
 * linux-amd64-static
 * linux-arm64
 * windows-amd64
+* windows-arm64
 * darwin-amd64
 
 The following builds have to be manually tested:
