@@ -267,11 +267,10 @@ func (jointr *jointRowReader) Read(ctx context.Context) (row *Row, err error) {
 			// For LATERAL joins, reduce the subquery's internal WHERE with outer row values
 			if jspec.lateral {
 				if selStmt, ok := ds.(*SelectStmt); ok {
-					lateralDS := *selStmt
-					if lateralDS.where != nil {
-						lateralDS.where = lateralDS.where.reduceSelectors(row, jointr.TableAlias())
+					ds, err = selStmt.bindOuterRow(jointr.Tx(), jointr.Parameters(), row, jointr.TableAlias())
+					if err != nil {
+						return nil, err
 					}
-					ds = &lateralDS
 				}
 			}
 
