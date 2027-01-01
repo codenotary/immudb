@@ -413,7 +413,7 @@ func (jointr *jointRowReader) tryHashProbe(
 	if !jointr.hashJoinChecked[i] {
 		jointr.hashJoinChecked[i] = true
 
-		_, innerSels, innerResidual, planOk := extractEquiJoinPlan(reducedWhere, innerAlias)
+		_, innerSels, innerResidual, _, planOk := extractEquiJoinPlan(jspec.cond, reducedWhere, innerAlias)
 		if !planOk {
 			return false, nil, nil, nil
 		}
@@ -431,14 +431,21 @@ func (jointr *jointRowReader) tryHashProbe(
 		return false, nil, nil, nil
 	}
 
-	outerVals, _, _, planOk := extractEquiJoinPlan(reducedWhere, innerAlias)
+	outerVals, _, _, rowFilter, planOk := extractEquiJoinPlan(jspec.cond, reducedWhere, innerAlias)
 	if !planOk {
 		// Should not happen if first call succeeded, but stay defensive.
 		return false, nil, nil, nil
 	}
 
 	matched := ht.rows[compositeHashKey(outerVals)]
-	if len(matched) == 0 {
+
+	reader = newHashProbeReader(matched, ht.cols, jointr.Tx(), jointr.Parameters())
+	if rowFilter != nil {
+		reader = newConditionalRowReader(reader, rowFilter)
+	}
+
+	r, err = reader.Read(ctx)
+	if err == ErrNoMoreRows {
 		if jspec.joinType != LeftJoin {
 			return true, nil, nil, nil
 		}
@@ -455,17 +462,14 @@ func (jointr *jointRowReader) tryHashProbe(
 			nullRow.ValuesByPosition[k] = nullValue
 			nullRow.ValuesBySelector[col.Selector()] = nullValue
 		}
-		matched = []*Row{nullRow}
+		reader = newHashProbeReader([]*Row{nullRow}, ht.cols, jointr.Tx(), jointr.Parameters())
+		r, err = reader.Read(ctx)
 	}
-
-	probe := newHashProbeReader(matched, ht.cols, jointr.Tx(), jointr.Parameters())
-
-	first, readErr := probe.Read(ctx)
-	if readErr != nil {
-		probe.Close()
-		return false, nil, nil, readErr
+	if err != nil {
+		reader.Close()
+		return false, nil, nil, err
 	}
-	return true, probe, first, nil
+	return true, reader, r, nil
 }
 
 func (jointr *jointRowReader) Close() error {
