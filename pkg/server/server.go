@@ -25,7 +25,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -636,7 +635,10 @@ func (s *ImmuServer) loadDefaultDatabase(dataDir string, remoteStorage remotesto
 	}
 
 	opts := s.databaseOptionsFrom(dbOpts)
-	os.MkdirAll(path.Join(opts.GetDBRootPath(), dbOpts.Database), store.DefaultFileMode)
+	err = s.createDatabaseDir(opts.GetDBRootPath(), dbOpts.Database)
+	if err != nil {
+		return err
+	}
 
 	db := s.dbList.Put(dbOpts.Database, opts)
 
@@ -1089,7 +1091,10 @@ func (s *ImmuServer) CreateDatabaseV2(ctx context.Context, req *schema.CreateDat
 	}
 
 	opts := s.databaseOptionsFrom(dbOpts)
-	os.MkdirAll(path.Join(opts.GetDBRootPath(), dbOpts.Database), store.DefaultFileMode)
+	err = s.createDatabaseDir(opts.GetDBRootPath(), dbOpts.Database)
+	if err != nil {
+		return nil, err
+	}
 	db := s.dbList.Put(dbOpts.Database, s.databaseOptionsFrom(dbOpts))
 
 	s.multidbmode = true
